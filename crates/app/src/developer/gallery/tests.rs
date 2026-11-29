@@ -1,5 +1,6 @@
 use super::{Gallery, Sample, Scene};
 use crate::{
+    components::language_picker::click_language_option,
     features::settings::store::{Appearance, Language},
     test_support::UiTestSession,
 };
@@ -246,7 +247,8 @@ fn gallery_preserves_selection_across_local_content_locale_and_zoom_changes(
             window.rem_size() > normal_rem,
             "theme change must retain zoom"
         );
-        window.click("gallery-language-zh", cx);
+        window.click("gallery-language", cx);
+        click_language_option(Language::SimplifiedChinese, window, cx);
         assert_eq!(
             fixture.gallery.read(cx).preferences.language,
             Language::SimplifiedChinese

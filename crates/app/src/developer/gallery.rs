@@ -25,8 +25,11 @@ use super::{
     tracker_cards::TrackerCardGrid,
 };
 use crate::{
-    components::terminal_transcript::{TerminalTranscript, TranscriptState, TranscriptViewport},
-    features::settings::store::{Appearance, Language, Preferences},
+    components::{
+        language_picker::language_picker,
+        terminal_transcript::{TerminalTranscript, TranscriptState, TranscriptViewport},
+    },
+    features::settings::store::{Appearance, Preferences},
     i18n::tr,
 };
 
@@ -312,35 +315,16 @@ impl Gallery {
             ))
             .child(group(
                 tr("app.settings.language.title"),
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        choice(
-                            "gallery-language-en",
-                            tr("app.settings.language.english"),
-                            language == Language::English,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.preferences.language = Language::English;
+                language_picker("gallery-language", language, {
+                    let owner = cx.weak_entity();
+                    move |language, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.preferences.language = language;
                             this.apply_options(cx);
                             cx.notify();
-                        })),
-                    )
-                    .child(
-                        choice(
-                            "gallery-language-zh",
-                            tr("app.settings.language.simplified_chinese"),
-                            language == Language::SimplifiedChinese,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.preferences.language = Language::SimplifiedChinese;
-                            this.apply_options(cx);
-                            cx.notify();
-                        })),
-                    ),
+                        });
+                    }
+                }),
             ))
             .child(group(
                 tr("app.settings.appearance.title"),

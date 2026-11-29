@@ -4,10 +4,12 @@ use super::{
     ota_assignment_key, ota_target_key, validate_ota_image,
 };
 use crate::application::{FeaturePage, Workbench};
+use crate::components::language_picker::click_language_option;
 use crate::features::firmware::{
     board_catalog::{Catalog, FirmwareHint},
     source::{Artifact, SourceChannel, Version, is_bootloader_update},
 };
+use crate::features::settings::store::Language;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, Role, TestAppContext, Window, WindowBounds,
     WindowOptions, px, size, test::TestWindowExt as _,
@@ -1527,6 +1529,11 @@ fn replace_artifact_query(window: &mut Window, cx: &mut gpui_kit::App, query: &s
 fn exercise_artifact_search(cx: &mut TestAppContext, mode: Mode) {
     let _ui_session = crate::test_support::UiTestSession::new(cx);
     let fixture = ArtifactSearchFixture::new(cx, mode);
+    let firmware_page = if mode == Mode::Uf2 {
+        "nav-uf2"
+    } else {
+        "nav-esb-ota"
+    };
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("firmware-artifact-search").visible());
@@ -1558,18 +1565,17 @@ fn exercise_artifact_search(cx: &mut TestAppContext, mode: Mode) {
         fixture.assert_preserved(cx);
 
         replace_artifact_query(window, cx, "  sTaNdArD  ");
-        let firmware_page = if mode == Mode::Uf2 {
-            "nav-uf2"
-        } else {
-            "nav-esb-ota"
-        };
         // Prevent actual device discovery while exercising the real language controls.
         fixture
             .workbench
             .update(cx, |this, _| this.scanning_inventory = true);
         window.click("nav-settings", cx);
-        window.click("settings-language-simplified-chinese", cx);
+        window.click("settings-language", cx);
+        click_language_option(Language::SimplifiedChinese, window, cx);
         assert!(fixture.workbench.read(cx).inventory_task.is_none());
+    })
+    .expect("select Chinese from Settings");
+    cx.update_window(fixture.window, |_, window, cx| {
         window.click(firmware_page, cx);
         assert_eq!(
             window.find("firmware-artifact-search").value(),
@@ -1586,8 +1592,12 @@ fn exercise_artifact_search(cx: &mut TestAppContext, mode: Mode) {
         assert_artifact_rows(window, &fixture, &[0, 1]);
         fixture.assert_preserved(cx);
         window.click("nav-settings", cx);
-        window.click("settings-language-english", cx);
+        window.click("settings-language", cx);
+        click_language_option(Language::English, window, cx);
         assert!(fixture.workbench.read(cx).inventory_task.is_none());
+    })
+    .expect("exercise firmware search in Chinese and select English");
+    cx.update_window(fixture.window, |_, window, cx| {
         window.click(firmware_page, cx);
         assert_eq!(
             window.find("firmware-artifact-search").value(),

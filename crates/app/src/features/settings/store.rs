@@ -9,31 +9,39 @@ use serde_json::{Map, Value};
 
 const MAX_STORE_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Language {
-    #[default]
-    #[serde(rename = "en")]
-    English,
-    #[serde(rename = "zh-CN")]
-    SimplifiedChinese,
+macro_rules! register_languages {
+    ($($(#[$attribute:meta])* $variant:ident: $code:literal => $native_name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum Language {
+            $(
+                $(#[$attribute])*
+                #[serde(rename = $code)]
+                $variant,
+            )+
+        }
+
+        impl Language {
+            pub const ALL: &[Self] = &[$(Self::$variant),+];
+
+            pub fn code(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $code,)+
+                }
+            }
+
+            pub fn native_name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $native_name,)+
+                }
+            }
+        }
+    };
 }
 
-impl Language {
-    pub const ALL: [Self; 2] = [Self::English, Self::SimplifiedChinese];
-
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::English => "en",
-            Self::SimplifiedChinese => "zh-CN",
-        }
-    }
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::English => "app.settings.language.english",
-            Self::SimplifiedChinese => "app.settings.language.simplified_chinese",
-        }
-    }
+register_languages! {
+    #[default]
+    English: "en" => "English",
+    SimplifiedChinese: "zh-CN" => "简体中文",
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,10 +217,37 @@ fn load_from_with_locale(
 }
 
 fn language_for_locale(locale: Option<&str>) -> Language {
-    match locale.and_then(|locale| locale.split(['-', '_']).next()) {
-        Some(primary) if primary.eq_ignore_ascii_case("zh") => Language::SimplifiedChinese,
-        _ => Language::English,
+    locale
+        .and_then(|locale| {
+            match_locale(locale, Language::ALL.iter().map(|language| language.code()))
+        })
+        .map(|index| Language::ALL[index])
+        .unwrap_or_default()
+}
+
+// Prefer an exact tag, then a registered parent tag, then the first regional
+// variant in the same language family. Registry order breaks family ties.
+fn match_locale<'a>(locale: &str, codes: impl Iterator<Item = &'a str>) -> Option<usize> {
+    let mut best = None;
+    let mut best_prefix = 0;
+    for (index, code) in codes.enumerate() {
+        let mut system = locale.split(['-', '_']);
+        let mut registered = code.split('-');
+        if !system.next()?.eq_ignore_ascii_case(registered.next()?) {
+            continue;
+        }
+        best.get_or_insert(index);
+        if registered.all(|part| system.next().is_some_and(|s| s.eq_ignore_ascii_case(part))) {
+            if system.next().is_none() {
+                return Some(index);
+            }
+            if code.len() > best_prefix {
+                best = Some(index);
+                best_prefix = code.len();
+            }
+        }
     }
+    best
 }
 
 struct BoundedPreferenceWriter<'a> {
@@ -308,40 +343,55 @@ fn save_to(path: &Path, preferences: &Preferences) -> Result<(), String> {
 mod tests {
     use super::{
         AccentColor, Appearance, Language, MAX_STORE_BYTES, Preferences, language_for_locale,
-        load_from, load_from_with_locale, save_to,
+        load_from, load_from_with_locale, match_locale, save_to,
     };
     use std::fs;
 
     #[test]
-    fn only_chinese_primary_locale_selects_simplified_chinese() {
-        for locale in [
-            "zh",
-            "zh-CN",
-            "zh-TW",
-            "zh-Hant-HK",
-            "ZH-hans-cn",
-            "zh_CN",
-            "zH_TW",
-        ] {
+    fn chinese_primary_locale_falls_back_to_simplified_chinese() {
+        for locale in ["zh", "zh-x-slimenrf", "zH_x_slimenrf"] {
             assert_eq!(
                 language_for_locale(Some(locale)),
                 Language::SimplifiedChinese,
                 "{locale}"
             );
         }
-        for locale in [
-            None,
-            Some(""),
-            Some("en"),
-            Some("en-US"),
-            Some("ja-JP"),
-            Some("unknown"),
-            Some("zho"),
-            Some("zhx-CN"),
-            Some("en-zh"),
+    }
+
+    #[test]
+    fn registered_system_locales_match_regardless_of_case_or_separator() {
+        for &language in Language::ALL {
+            let locale = language.code().replace('-', "_").to_ascii_uppercase();
+            assert_eq!(language_for_locale(Some(&locale)), language, "{locale}");
+        }
+    }
+
+    #[test]
+    fn community_locales_prefer_region_then_parent_then_family() {
+        let codes = ["fr-FR", "fr", "fr-CA", "sr-Latn", "sr-Cyrl", "pt-BR"];
+        for (system, expected) in [
+            ("FR_ca", Some("fr-CA")),
+            ("fr-BE", Some("fr")),
+            ("sr_Cyrl_RS", Some("sr-Cyrl")),
+            ("pt-PT", Some("pt-BR")),
+            ("de-DE", None),
         ] {
+            assert_eq!(
+                match_locale(system, codes.into_iter()).map(|i| codes[i]),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_system_locale_uses_english() {
+        for locale in [None, Some(""), Some("x-slimenrf-unregistered")] {
             assert_eq!(language_for_locale(locale), Language::English, "{locale:?}");
         }
+        assert_eq!(
+            language_for_locale(Some("en-x-slimenrf")),
+            Language::English,
+        );
     }
 
     #[test]
@@ -349,9 +399,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nested/preferences.json");
         for (locale, language) in [
-            (Some("zh-Hant-TW"), Language::SimplifiedChinese),
-            (Some("en-GB"), Language::English),
-            (Some("unknown"), Language::English),
+            (Some("ZH_CN"), Language::SimplifiedChinese),
+            (Some("en-x-slimenrf"), Language::English),
+            (Some("x-slimenrf-unregistered"), Language::English),
             (None, Language::English),
         ] {
             assert_eq!(
@@ -420,7 +470,7 @@ mod tests {
         fs::write(&path, original).unwrap();
         for (locale, language) in [
             (Some("ZH_cn"), Language::SimplifiedChinese),
-            (Some("de-DE"), Language::English),
+            (Some("x-slimenrf-unregistered"), Language::English),
             (None, Language::English),
         ] {
             assert_eq!(
@@ -448,12 +498,15 @@ mod tests {
     fn explicit_saved_language_overrides_system_language() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("preferences.json");
-        for language in Language::ALL {
+        for &language in Language::ALL {
             let preferences = Preferences {
                 language,
                 ..Preferences::default()
             };
             save_to(&path, &preferences).unwrap();
+            let document: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(document["language"], language.code());
             for locale in [Some("zh-CN"), Some("en-US"), None] {
                 assert_eq!(
                     load_from_with_locale(&path, || locale.map(str::to_owned)).unwrap(),

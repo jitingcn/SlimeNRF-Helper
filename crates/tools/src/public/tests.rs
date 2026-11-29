@@ -577,19 +577,23 @@ fn only_relocated_public_receiver_log_is_allowed() {
 }
 
 #[test]
-fn reviewed_translation_labels_do_not_exempt_credentials() {
-    for (path, label) in [("locales/en.yml", "Token"), ("locales/zh-CN.yml", "令牌")] {
-        let name = "token";
-        let approved = format!("{name}: \"{label}\"");
-        assert!(scan_text(path, &approved).is_empty());
-        let changed = format!("{name}: \"unreviewed-private-value\"");
-        assert_eq!(
-            scan_text(path, &changed),
-            findings(&[(path, 1, "credential-assignment")])
+fn locale_labels_need_no_credential_exemptions() {
+    let key = "token";
+    let provider_value = format!("ghp_{}", "a".repeat(24));
+    for (path, label, old_label) in [
+        ("locales/en.yml", "Wake-on-motion request ID", "Token"),
+        ("locales/zh-CN.yml", "运动唤醒请求 ID", "令牌"),
+        ("locales/fr.yml", "ID de la demande de réveil", "Jeton"),
+    ] {
+        let text = format!(
+            "hid:\n  field:\n    wom_request_id: \"{label}\"\n    {key}: \"{old_label}\"\n    detail: \"{provider_value}\"\n"
         );
         assert_eq!(
-            scan_text("notes.yml", &approved),
-            findings(&[("notes.yml", 1, "credential-assignment")])
+            scan_text(path, &text),
+            findings(&[
+                (path, 4, "credential-assignment"),
+                (path, 5, "credential-token")
+            ])
         );
     }
 }
@@ -754,6 +758,107 @@ fn changelog_navigation_preserves_the_selected_language() {
     assert_eq!(
         fixture.audit().findings,
         findings(&[("CHANGELOG.zh-CN.md", 4, "markdown-language-navigation")])
+    );
+}
+
+#[test]
+fn community_switchers_and_english_fallback_need_no_locale_registration() {
+    let fixture = Fixture::new();
+    fixture.put(
+        "docs/USER_GUIDE.md",
+        "# User guide\n\n[简体中文](USER_GUIDE.zh-CN.md) · [Français](USER_GUIDE.fr.md)\n"
+            .as_bytes(),
+    );
+    fixture.put(
+        "docs/USER_GUIDE.zh-CN.md",
+        concat!(
+            "# 用户指南\n\n",
+            "[English](USER_GUIDE.md) · [Français][french]\n\n",
+            "[项目首页](../README.zh-CN.md)\n\n",
+            "[french]: USER_GUIDE.fr.md\n",
+        )
+        .as_bytes(),
+    );
+    fixture.put(
+        "docs/USER_GUIDE.fr.md",
+        concat!(
+            "# Guide d'utilisation\n\n",
+            "[English](USER_GUIDE.md) · [简体中文](USER_GUIDE.zh-CN.md)\n\n",
+            "[Accueil](../README.fr.md)\n",
+            "[Architecture (en anglais)](ARCHITECTURE.md#device-owner)\n",
+        )
+        .as_bytes(),
+    );
+    fixture.put(
+        "README.fr.md",
+        b"# SlimeNRF Helper\n\n[English](README.md)\n",
+    );
+    fixture.put(
+        "docs/ARCHITECTURE.md",
+        b"# Architecture\n\n[Chinese](ARCHITECTURE.zh-CN.md)\n\n## Device owner\n",
+    );
+    assert!(fixture.audit().findings.is_empty());
+}
+
+#[test]
+fn community_navigation_rejects_wrong_languages_and_broken_links() {
+    let fixture = Fixture::new();
+    fixture.put(
+        "docs/USER_GUIDE.md",
+        concat!(
+            "# User guide\n\n",
+            "[Chinese](USER_GUIDE.zh-CN.md) · [Français](DEVELOPMENT.fr.md)\n\n\n",
+            "Use the [French version](USER_GUIDE.fr.md) for these instructions.\n",
+        )
+        .as_bytes(),
+    );
+    fixture.put(
+        "docs/USER_GUIDE.zh-CN.md",
+        "# 用户指南\n\n[English](USER_GUIDE.md) · [Français](USER_GUIDE.fr.md#installation)\n"
+            .as_bytes(),
+    );
+    fixture.put(
+        "docs/USER_GUIDE.fr.md",
+        concat!(
+            "# Guide d'utilisation\n\n",
+            "[English](USER_GUIDE.md)\n\n",
+            "## Installation\n",
+            "[Accueil en chinois](../README.zh-CN.md)\n",
+            "[Développement en anglais](DEVELOPMENT.md)\n",
+            "[Étapes de développement](DEVELOPMENT.fr.md#absent)\n",
+            "[Protocoles](PROTOCOLS.fr.md)\n",
+        )
+        .as_bytes(),
+    );
+    fixture.put("docs/DEVELOPMENT.fr.md", b"# Guide de contribution\n");
+    assert_eq!(
+        fixture.audit().findings,
+        findings(&[
+            ("docs/USER_GUIDE.md", 3, "markdown-language-navigation"),
+            ("docs/USER_GUIDE.md", 6, "markdown-language-navigation"),
+            (
+                "docs/USER_GUIDE.zh-CN.md",
+                3,
+                "markdown-language-navigation"
+            ),
+            ("docs/USER_GUIDE.fr.md", 6, "markdown-language-navigation"),
+            ("docs/USER_GUIDE.fr.md", 7, "markdown-language-navigation"),
+            ("docs/USER_GUIDE.fr.md", 8, "markdown-missing-anchor"),
+            ("docs/USER_GUIDE.fr.md", 9, "missing-path"),
+        ])
+    );
+}
+
+#[test]
+fn language_switcher_requires_a_clickable_counterpart_link() {
+    let fixture = Fixture::new();
+    fixture.put(
+        "docs/USER_GUIDE.md",
+        b"# User guide\n\n[Chinese]: USER_GUIDE.zh-CN.md\n![Chinese](USER_GUIDE.zh-CN.md)\n",
+    );
+    assert_eq!(
+        fixture.audit().findings,
+        findings(&[("docs/USER_GUIDE.md", 1, "missing-reciprocal-language-link")])
     );
 }
 

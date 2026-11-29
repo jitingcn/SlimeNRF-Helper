@@ -415,14 +415,14 @@ impl DecodedRecord {
                             field(&mut rows, "hid.field.tracker_id", tracker_id);
                             field(&mut rows, "hid.field.wom_minutes_wire", minutes);
                             field(&mut rows, "hid.field.firmware_error", error);
-                            field(&mut rows, "hid.field.token", token);
+                            field(&mut rows, "hid.field.wom_request_id", token);
                         }
                         WomResult::Complete {
                             token,
                             success_mask,
                             failure_mask,
                         } => {
-                            field(&mut rows, "hid.field.token", token);
+                            field(&mut rows, "hid.field.wom_request_id", token);
                             field(
                                 &mut rows,
                                 "hid.field.success_mask",

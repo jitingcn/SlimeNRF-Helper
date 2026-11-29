@@ -14,7 +14,8 @@ workspace = true
 
 [features]
 default = ["cli"]
-cli = ["dep:csv", "dep:libc", "dep:libloading", "dep:markup5ever", "dep:regex", "dep:reqwest", "dep:serde_yaml"]
+cli = ["dep:csv", "dep:libc", "dep:libloading", "dep:markup5ever", "dep:regex", "dep:reqwest", "locales"]
+locales = ["dep:serde_yaml"]
 
 [[bin]]
 name = "slimenrf-tools"

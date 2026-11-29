@@ -123,9 +123,7 @@ app:
       save: "无法将设置保存到 %{path}：%{error}"
       session_only: "保存失败，更改仅在本次运行生效：%{error}"
     language:
-      english: "English"
       hint: "选择整个应用使用的语言。"
-      simplified_chinese: "简体中文"
       title: "Language / 语言"
     notices:
       title: "许可证与第三方声明"
@@ -1365,13 +1363,13 @@ hid:
     temperature_byte: "温度字节"
     temperature_meaning: "温度含义"
     thermal_point: "温度校准点"
-    token: "令牌"
     tracker_filter: "追踪器筛选"
     tracker_id: "追踪器 ID"
     tracker_status: "追踪器状态"
     transferred_bytes: "实际写入字节"
     voltage: "电压 (V)"
     wom_minutes_wire: "WOM 分钟字段"
+    wom_request_id: "运动唤醒请求 ID"
     written_bytes: "已写字节"
   filter:
     all_categories: "全部类型"
@@ -1480,7 +1478,6 @@ home:
     back_home: "返回首页"
     next: "下一步"
     open_devices: "打开设备设置"
-    settings: "语言与外观"
     help: "查看连接帮助"
   guide:
     title: "连接并检查设备"

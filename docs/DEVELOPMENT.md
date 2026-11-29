@@ -8,7 +8,7 @@ Run all commands from the repository root. Follow the engineering rules in the [
 
 The root manifest is a virtual workspace. The default desktop package and its source and build support are in `crates/app`; the internal libraries are `crates/recording` (`slimenrf-recording`), `crates/terminal-core` (`slimenrf-terminal-core`), and `crates/firmware-image` (`slimenrf-firmware-image`). The terminal core is std-only; the firmware-image core parses and validates image content without hardware or runtime access. `crates/tools` (`slimenrf-tools`) provides the shared Rust notice library and a separate maintenance CLI; the application build uses the library with CLI features disabled. GPUI presentation, resources, device authorization, transport, and lifecycle remain in the app. Shared configuration, translations, scripts, lockfile, toolchain, and output directories remain at the repository root.
 
-When commands, behavior, or links change, update both the default English document and its same-directory `.zh-CN.md` counterpart. Keep navigation and cross-document links in the selected language.
+English and Simplified Chinese are first-tier: update the default document and its `.zh-CN.md` counterpart together when commands, behavior or links change. Other languages are community-maintained and need not cover every page.
 
 ## Toolchain and build modes
 
@@ -172,19 +172,9 @@ For drawing or scrolling diagnosis, see the single-launch [Fast switches](#clean
 The application explicitly supplies bundled Mozilla root certificates to reqwest. Preserve this policy when changing TLS dependencies. Offline startup must not depend on a system certificate store. HTTPS still verifies certificate chains and hostnames.
 
 <a id="translations"></a>
-## Change UI translations
+## Translations
 
-Keep existing keys when editing text. To add text, follow these steps.
-
-1. Choose a key by feature and purpose, such as `firmware.serial_dfu.enter`. Do not use a full English sentence as a key. Use separate contextual keys when identical English text means different things.
-2. Add the same YAML hierarchy to [locales/en.yml](../locales/en.yml) and [locales/zh-CN.yml](../locales/zh-CN.yml). Each hierarchy segment uses lowercase letters, digits, and underscores, and starts with a letter. Store text in leaf nodes. Do not split the catalogs into feature files.
-3. Keep `%{name}` placeholder names consistent across languages. Preserve meaningful line breaks.
-4. Read ordinary text with `tr("firmware.serial_dfu.enter")`. Use `rust_i18n::t!` when replacing placeholders.
-5. Display command values, device output, device names, and user preset names directly. Do not pass these data to translation functions. If translating core errors, map them to keys in the application layer; do not add translation dependencies to the core libraries.
-6. Rebuild the application. YAML-only changes trigger compilation. You do not need to touch Rust files or clear caches.
-7. Run [quality checks](#checks-and-editor) in full and no-firmware modes. Then switch between English and Simplified Chinese. Check the changed UI, input hints, and open tool windows, and confirm that entered values remain unchanged.
-
-Translation-resource tests check matching language keys, duplicate nested keys, consistent placeholders, compiled lookup, and English fallback. See [translation ownership](ARCHITECTURE.md#translation-ownership) for the format and responsibilities.
+The [translation contributor guide](I18N.md) covers creating, checking and registering a language, adding interface text, and translating documentation.
 
 ## Configuration, resources, and source hygiene
 

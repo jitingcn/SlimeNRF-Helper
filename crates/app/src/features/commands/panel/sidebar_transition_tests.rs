@@ -606,8 +606,12 @@ mod search_ui_tests {
     use crate::{
         app_runtime::Executor,
         application::{Workbench, preference_io::PreferenceIo, test_support::offline_workbench},
+        components::language_picker::click_language_option,
         domain::{DeviceRole, ReceiverEndpoint, SerialEndpoint, SerialPortKind},
-        features::commands::policy::{self as commands, CommandContext},
+        features::{
+            commands::policy::{self as commands, CommandContext},
+            settings::store::Language,
+        },
         sessions::test_support::{DisplaySession, display_manager, display_test_session},
     };
     use gpui_kit::{
@@ -956,8 +960,8 @@ mod search_ui_tests {
             runtime.executor(),
             directory.path().join("preferences.json"),
         );
+        let input_id = cx.update(|cx| fixture.workbench.read(cx).command_search.entity_id());
         cx.update_window(fixture.window, |_, window, cx| {
-            let input_id = fixture.workbench.read(cx).command_search.entity_id();
             assert_eq!(
                 window.find("command-search").placeholder(),
                 Some("Search commands")
@@ -971,8 +975,12 @@ mod search_ui_tests {
                 .workbench
                 .update(cx, |this, _| this.scanning_inventory = true);
             window.click("nav-settings", cx);
-            window.click("settings-language-simplified-chinese", cx);
+            window.click("settings-language", cx);
+            click_language_option(Language::SimplifiedChinese, window, cx);
             assert!(fixture.workbench.read(cx).inventory_task.is_none());
+        })
+        .expect("select Chinese from Settings");
+        cx.update_window(fixture.window, |_, window, cx| {
             window.click("nav-device-setup", cx);
             assert_eq!(
                 window.find("command-search").value(),
@@ -993,7 +1001,11 @@ mod search_ui_tests {
             assert_cards(window, &["info"]);
             assert_eq!(window.find("sidebar-preset:info").label(), Some("设备信息"));
             window.click("nav-settings", cx);
-            window.click("settings-language-english", cx);
+            window.click("settings-language", cx);
+            click_language_option(Language::English, window, cx);
+        })
+        .expect("exercise retained search in Chinese and select English");
+        cx.update_window(fixture.window, |_, window, cx| {
             window.click("nav-device-setup", cx);
             assert_eq!(window.find("command-search").value(), Some("设备信息"));
             assert_eq!(

@@ -95,8 +95,7 @@ impl SettingsUiState {
             control_focus: std::array::from_fn(|ix| {
                 (!matches!(
                     Setting::ALL[ix],
-                    Setting::Language
-                        | Setting::Appearance
+                    Setting::Appearance
                         | Setting::Accent
                         | Setting::Version
                         | Setting::Repositories
@@ -198,7 +197,7 @@ impl Setting {
 
     fn keywords(self) -> &'static [&'static str] {
         match self {
-            Self::Language => &["language", "english", "chinese", "中文", "简体"],
+            Self::Language => &["language", "chinese"],
             Self::Appearance => &["theme", "light", "dark", "主题", "浅色", "深色"],
             Self::Accent => &[
                 "color", "neutral", "blue", "green", "purple", "amber", "sakura", "颜色", "中性",
@@ -274,6 +273,10 @@ impl Setting {
             || tr(self.section().title_key())
                 .to_lowercase()
                 .contains(query)
+            || (matches!(self, Self::Language)
+                && Language::ALL
+                    .iter()
+                    .any(|language| language.native_name().to_lowercase().contains(query)))
             || self
                 .keywords()
                 .iter()
@@ -283,7 +286,6 @@ impl Setting {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsChoice {
-    Language(Language),
     Appearance(Appearance),
     Accent(AccentColor),
 }
@@ -291,7 +293,6 @@ enum SettingsChoice {
 impl SettingsChoice {
     fn label_key(self) -> &'static str {
         match self {
-            Self::Language(value) => value.label_key(),
             Self::Appearance(value) => value.label_key(),
             Self::Accent(value) => value.label_key(),
         }
@@ -299,8 +300,6 @@ impl SettingsChoice {
 
     fn id(self) -> &'static str {
         match self {
-            Self::Language(Language::English) => "settings-language-english",
-            Self::Language(Language::SimplifiedChinese) => "settings-language-simplified-chinese",
             Self::Appearance(Appearance::Light) => "settings-appearance-light",
             Self::Appearance(Appearance::Dark) => "settings-appearance-dark",
             Self::Accent(AccentColor::Neutral) => "settings-accent-neutral",
@@ -314,7 +313,6 @@ impl SettingsChoice {
 
     fn apply(self, preferences: &mut Preferences) {
         match self {
-            Self::Language(value) => preferences.language = value,
             Self::Appearance(value) => preferences.appearance = value,
             Self::Accent(value) => preferences.accent = value,
         }
@@ -331,6 +329,10 @@ fn setting_row(
     cx: &App,
 ) -> impl IntoElement {
     let full_width = matches!(setting, Setting::AppUpdate);
+    let wide_control = matches!(
+        setting,
+        Setting::Appearance | Setting::Accent | Setting::Repositories
+    );
     div()
         .w_full()
         .min_w_0()
@@ -371,26 +373,9 @@ fn setting_row(
                             focus.reveal(bounds, &scroll, window, cx)
                         })
                 })
+                .when(wide_control, |control| control.w(rems(24.)))
                 .when(
-                    !full_width
-                        && matches!(
-                            setting,
-                            Setting::Language
-                                | Setting::Appearance
-                                | Setting::Accent
-                                | Setting::Repositories
-                        ),
-                    |control| control.w(rems(24.)),
-                )
-                .when(
-                    !full_width
-                        && !matches!(
-                            setting,
-                            Setting::Language
-                                | Setting::Appearance
-                                | Setting::Accent
-                                | Setting::Repositories
-                        ),
+                    !full_width && !wide_control && !matches!(setting, Setting::Language),
                     |control| control.w_48(),
                 )
                 .when(full_width, |control| control.w_full().min_w_0())
@@ -667,7 +652,15 @@ impl Workbench {
             .when(
                 self.preferences_io.load_error.is_some()
                     || self.preferences_io.save_error.is_some(),
-                |page| page.child(self.settings_save_status(cx)),
+                |page| {
+                    page.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_4()
+                            .py_3()
+                            .child(self.preference_save_status(cx)),
+                    )
+                },
             )
             .child(
                 h_resizable("settings-split")
@@ -694,11 +687,7 @@ impl Workbench {
     ) -> AnyElement {
         // GPUI snaps fixed rem widths before layout, unlike fractional flex shares.
         // The shared width leaves room for three accent columns and their gaps.
-        let slot_width = rems(if matches!(current, SettingsChoice::Language(_)) {
-            11.
-        } else {
-            7.5
-        });
+        let slot_width = rems(7.5);
         div()
             .id(id)
             .role(gpui_kit::Role::Group)
@@ -733,9 +722,7 @@ impl Workbench {
                                         self.preferences.appearance,
                                         accent,
                                     )),
-                                    SettingsChoice::Language(_) | SettingsChoice::Appearance(_) => {
-                                        None
-                                    }
+                                    SettingsChoice::Appearance(_) => None,
                                 },
                                 |content, color| {
                                     content.child(
@@ -778,13 +765,9 @@ impl Workbench {
 
     fn settings_control(&self, setting: Setting, cx: &mut Context<Self>) -> AnyElement {
         match setting {
-            Setting::Language => self.settings_choices(
-                "settings-language",
-                setting.title_key(),
-                SettingsChoice::Language(self.preferences.language),
-                Language::ALL.map(SettingsChoice::Language),
-                cx,
-            ),
+            Setting::Language => self
+                .language_picker("settings-language", cx)
+                .into_any_element(),
             Setting::Appearance => self.settings_choices(
                 "settings-appearance",
                 setting.title_key(),
@@ -915,50 +898,6 @@ impl Workbench {
                 .into_any_element(),
             Setting::AppUpdate => self.render_app_update_controls(&self.settings.scroll, cx),
         }
-    }
-
-    fn settings_save_status(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut status = div()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3();
-        if let Some(error) = &self.preferences_io.load_error {
-            status = status.child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(cx.theme().danger)
-                    .child(
-                        rust_i18n::t!("app.settings.error.load_unchanged", error = error)
-                            .to_string(),
-                    ),
-            );
-        }
-        if let Some(error) = &self.preferences_io.save_error {
-            let message =
-                rust_i18n::t!("app.settings.error.session_only", error = error).to_string();
-            status = status
-                .child(
-                    div()
-                        .id("settings-save-error")
-                        .role(gpui_kit::Role::Alert)
-                        .test_support()
-                        .aria_label(message.clone())
-                        .text_sm()
-                        .whitespace_normal()
-                        .text_color(cx.theme().danger)
-                        .child(message),
-                )
-                .child(
-                    Button::new("retry-save-preferences")
-                        .label(tr("app.settings.action.retry_save"))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_preferences(cx))),
-                );
-        }
-        status.into_any_element()
     }
 }
 

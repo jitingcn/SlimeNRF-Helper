@@ -16,14 +16,16 @@ use sha2::{Digest, Sha256};
 mod tests;
 
 const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
-const MAINTAINED: [&str; 6] = [
+const MAINTAINED: [&str; 7] = [
     "README.md",
     "CHANGELOG.md",
     "docs/USER_GUIDE.md",
     "docs/DEVELOPMENT.md",
+    "docs/I18N.md",
     "docs/ARCHITECTURE.md",
     "docs/PROTOCOLS.md",
 ];
+const LANGUAGE_SWITCHER_MAX_LINE: usize = 5;
 const FORBIDDEN_PARTS: &[&str] = &[
     ".git",
     ".local",
@@ -107,9 +109,15 @@ struct Report {
 
 #[derive(Default)]
 struct Document {
-    links: Vec<(usize, String)>,
+    links: Vec<MarkdownLink>,
     anchors: BTreeSet<String>,
     explicit_anchors: BTreeSet<String>,
+}
+
+struct MarkdownLink {
+    line: usize,
+    destination: String,
+    navigates: bool,
 }
 
 fn valid_relative(path: &str) -> bool {
@@ -623,8 +631,10 @@ static REGEX: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     html_tag: regex(r"<[^>]*>"),
     definition: regex(r"^ {0,3}\[([^]]+)\]:\s*(<[^>]*>|\S+)"),
     definition_prefix: regex(r"^ {0,3}\[[^]]+\]:"),
-    inline_link: regex(r"\]\(\s*(<[^>]*>|(?:[^\s()\\]|\\.|\([^()]*\))*)"),
-    html_link: regex(r#"(?i)<[^>]+\b(?:href|src)\s*=\s*["']([^"']+)["']"#),
+    inline_link: regex(
+        r"(?:(?P<image>!)?(?P<label>\[[^\[\]]+))?\]\(\s*(?P<target><[^>]*>|(?:[^\s()\\]|\\.|\([^()]*\))*)",
+    ),
+    html_link: regex(r#"(?i)<[^>]+\b(href|src)\s*=\s*["']([^"']+)["']"#),
     reference: regex(r"\[([^]]+)\](?:\[([^]]*)\])?"),
     slug_character: regex(r"^[\p{L}\p{N}]$"),
 });
@@ -842,16 +852,6 @@ const REVIEWED_LINES: &[(&str, &str, &str)] = &[
         ".github/workflows/ci.yml",
         "private-absolute-path",
         "f0b25a20b3b15d855b6175d6cf904aac0e87838e9b83db6935cef53af088680d",
-    ),
-    (
-        "locales/en.yml",
-        "credential-assignment",
-        "7df7e1c2fb26008af0010be924ca39e9f106e781fbb69283ac51bfb5975314be",
-    ),
-    (
-        "locales/zh-CN.yml",
-        "credential-assignment",
-        "290aa464dc17edd4afb1ece58c910c83899a4294afea89297de35ac709354218",
     ),
 ];
 
@@ -1139,11 +1139,15 @@ fn markdown_document(text: &str) -> Document {
         if let Some(capture) = REGEX.definition.captures(&visible) {
             let destination = capture[2].trim_matches(['<', '>']).to_owned();
             definitions.insert(capture[1].to_lowercase(), destination.clone());
-            document.links.push((number, destination));
+            document.links.push(MarkdownLink {
+                line: number,
+                destination,
+                navigates: false,
+            });
             continue;
         }
         for capture in REGEX.inline_link.captures_iter(&visible) {
-            let destination = capture[1].trim_matches(['<', '>']);
+            let destination = capture["target"].trim_matches(['<', '>']);
             let mut unescaped = String::with_capacity(destination.len());
             let mut chars = destination.chars().peekable();
             while let Some(c) = chars.next() {
@@ -1157,10 +1161,21 @@ fn markdown_document(text: &str) -> Document {
                     unescaped.push(c);
                 }
             }
-            document.links.push((number, unescaped));
+            let end = capture.get(0).expect("inline link capture").end();
+            document.links.push(MarkdownLink {
+                line: number,
+                destination: unescaped,
+                navigates: capture.name("label").is_some()
+                    && capture.name("image").is_none()
+                    && visible[end..].contains(')'),
+            });
         }
         for capture in REGEX.html_link.captures_iter(&visible) {
-            document.links.push((number, html_unescape(&capture[1])));
+            document.links.push(MarkdownLink {
+                line: number,
+                destination: html_unescape(&capture[2]),
+                navigates: capture[1].eq_ignore_ascii_case("href"),
+            });
         }
     }
     for (index, line) in lines.iter().enumerate() {
@@ -1184,11 +1199,17 @@ fn markdown_document(text: &str) -> Document {
                 .as_str()
                 .to_lowercase();
             if let Some(destination) = definitions.get(&key) {
-                document.links.push((index + 1, destination.clone()));
+                document.links.push(MarkdownLink {
+                    line: index + 1,
+                    destination: destination.clone(),
+                    navigates: !visible[..whole.start()].ends_with('!'),
+                });
             } else if capture.get(2).is_some() {
-                document
-                    .links
-                    .push((index + 1, "unresolved-reference:".to_owned()));
+                document.links.push(MarkdownLink {
+                    line: index + 1,
+                    destination: "unresolved-reference:".to_owned(),
+                    navigates: false,
+                });
             }
         }
     }
@@ -1305,6 +1326,19 @@ fn chinese_path(english: &str) -> String {
     )
 }
 
+fn document_edition(path: &str) -> Option<(&str, &str)> {
+    let stem = path.strip_suffix(".md")?;
+    let (family, language) = match stem.rsplit_once('.') {
+        Some((_, "" | "en")) => return None,
+        Some(edition) => edition,
+        None => (stem, "en"),
+    };
+    MAINTAINED
+        .iter()
+        .any(|english| english.strip_suffix(".md") == Some(family))
+        .then_some((family, language))
+}
+
 fn check_documents(root: &Path, texts: &BTreeMap<String, String>, report: &mut Report) {
     let documents: BTreeMap<&str, Document> = texts
         .iter()
@@ -1318,19 +1352,18 @@ fn check_documents(root: &Path, texts: &BTreeMap<String, String>, report: &mut R
             published_directories.insert(candidate[..index].to_owned());
         }
     }
-    let paired: BTreeSet<String> = MAINTAINED
-        .iter()
-        .flat_map(|english| [(*english).to_owned(), chinese_path(english)])
+    let editions: BTreeSet<_> = documents
+        .keys()
+        .filter_map(|path| document_edition(path))
         .collect();
-    let mut targets: BTreeMap<&str, Vec<(usize, String, String)>> = BTreeMap::new();
+    let mut switchers = BTreeSet::new();
     for (&path, document) in &documents {
-        let path_targets = targets.entry(path).or_default();
-        for (number, destination) in &document.links {
+        let source_edition = document_edition(path);
+        for link in &document.links {
             let result = (|| -> BoundaryResult<()> {
-                let Some((relative, anchor)) = local_target(root, path, destination)? else {
+                let Some((relative, anchor)) = local_target(root, path, &link.destination)? else {
                     return Ok(());
                 };
-                path_targets.push((*number, relative.clone(), anchor.clone()));
                 if relative != "." {
                     let metadata = candidate_stat(root, &relative)?;
                     if metadata.is_dir() && !published_directories.contains(&relative) {
@@ -1340,25 +1373,30 @@ fn check_documents(root: &Path, texts: &BTreeMap<String, String>, report: &mut R
                         return Err("markdown-target-not-reviewed-text");
                     }
                 }
+                let target_document = documents.get_key_value(relative.as_str());
                 if !anchor.is_empty()
-                    && !documents
-                        .get(relative.as_str())
-                        .is_some_and(|target| target.anchors.contains(&anchor))
+                    && !target_document.is_some_and(|(_, target)| target.anchors.contains(&anchor))
                 {
                     return Err("markdown-missing-anchor");
                 }
-                if paired.contains(path) && paired.contains(&relative) {
-                    let is_chinese = path.ends_with(".zh-CN.md");
-                    let counterpart = if is_chinese {
-                        format!(
-                            "{}.md",
-                            path.strip_suffix(".zh-CN.md").expect("Chinese suffix")
-                        )
+                if link.navigates
+                    && let Some((source_family, source_language)) = source_edition
+                    && let Some((&target_path, _)) = target_document
+                    && let Some((target_family, target_language)) = document_edition(target_path)
+                    && source_language != target_language
+                {
+                    if source_family == target_family
+                        && link.line <= LANGUAGE_SWITCHER_MAX_LINE
+                        && anchor.is_empty()
+                    {
+                        switchers.insert((path, target_path));
                     } else {
-                        chinese_path(path)
-                    };
-                    if relative != counterpart && is_chinese != relative.ends_with(".zh-CN.md") {
-                        return Err("markdown-language-navigation");
+                        let english_fallback = target_language == "en"
+                            && !matches!(source_language, "en" | "zh-CN")
+                            && !editions.contains(&(target_family, source_language));
+                        if !english_fallback {
+                            return Err("markdown-language-navigation");
+                        }
                     }
                 }
                 Ok(())
@@ -1366,7 +1404,7 @@ fn check_documents(root: &Path, texts: &BTreeMap<String, String>, report: &mut R
             if let Err(category) = result {
                 report.findings.insert(Finding {
                     path: path.to_owned(),
-                    line: *number,
+                    line: link.line,
                     category,
                 });
             }
@@ -1381,11 +1419,7 @@ fn check_documents(root: &Path, texts: &BTreeMap<String, String>, report: &mut R
                     line: 0,
                     category: "missing-language-document",
                 });
-            } else if !targets.get(path).is_some_and(|links| {
-                links.iter().any(|(number, target, anchor)| {
-                    *number <= 5 && target == counterpart && anchor.is_empty()
-                })
-            }) {
+            } else if !switchers.contains(&(path, counterpart)) {
                 report.findings.insert(Finding {
                     path: path.to_owned(),
                     line: 1,

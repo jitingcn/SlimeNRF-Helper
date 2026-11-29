@@ -45,6 +45,8 @@ Application-owned code and assets are available under [MIT](LICENSE-MIT) OR [Apa
 
 ## Documentation
 
+English and Simplified Chinese are the project's first-tier languages for the interface and documentation. Other languages are community-maintained. See the [translation contributor guide](docs/I18N.md) to add an interface language or translate a guide.
+
 - [First use](docs/USER_GUIDE.md#first-use) and [user guide](docs/USER_GUIDE.md): devices, terminals, updates, capture, and replay.
 - [Development and packaging](docs/DEVELOPMENT.md): dependencies, source builds, checks, configuration, and distribution.
 - [Architecture](docs/ARCHITECTURE.md) and [protocols and sources](docs/PROTOCOLS.md): module boundaries, formats, identity checks, and numerical limits.

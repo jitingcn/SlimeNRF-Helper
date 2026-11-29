@@ -1,4 +1,5 @@
 pub(crate) mod date_label;
+pub(crate) mod language_picker;
 pub(crate) mod page_scroll;
 pub(crate) mod terminal_transcript;
 pub(crate) mod tracker_cards;

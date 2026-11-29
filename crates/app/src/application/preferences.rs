@@ -3,12 +3,74 @@ use super::{
     command_panel::{CommandPreparation, PendingCommand, PrepareAction},
 };
 use crate::{
+    components::language_picker::language_picker,
     features::settings::{store::Preferences, theme},
     i18n::tr,
 };
-use gpui_kit::{Context, Window};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme, button::Button};
+use gpui_kit::{AnyElement, Context, IntoElement, Role, Window, div, prelude::*};
 
 impl Workbench {
+    pub(super) fn language_picker(
+        &self,
+        id: &'static str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let owner = cx.weak_entity();
+        language_picker(
+            id,
+            self.preferences.language,
+            move |language, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    let preferences = Preferences {
+                        language,
+                        ..this.preferences.clone()
+                    };
+                    this.update_preferences(preferences, window, cx);
+                });
+            },
+        )
+    }
+
+    pub(super) fn preference_save_status(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut status = div().flex_shrink_0().flex().flex_col().gap_2();
+        if let Some(error) = &self.preferences_io.load_error {
+            status = status.child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .text_color(cx.theme().danger)
+                    .child(
+                        rust_i18n::t!("app.settings.error.load_unchanged", error = error)
+                            .to_string(),
+                    ),
+            );
+        }
+        if let Some(error) = &self.preferences_io.save_error {
+            let message =
+                rust_i18n::t!("app.settings.error.session_only", error = error).to_string();
+            status = status
+                .child(
+                    div()
+                        .id("settings-save-error")
+                        .role(Role::Alert)
+                        .test_support()
+                        .aria_label(message.clone())
+                        .text_sm()
+                        .whitespace_normal()
+                        .text_color(cx.theme().danger)
+                        .child(message),
+                )
+                .child(
+                    Button::new("retry-save-preferences")
+                        .label(tr("app.settings.action.retry_save"))
+                        .on_click(cx.listener(|this, _, _, cx| this.save_preferences(cx))),
+                );
+        }
+        status.into_any_element()
+    }
+
     fn refresh_input_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.refresh_placeholder(window, cx);
         self.command_search.update(cx, |input, cx| {

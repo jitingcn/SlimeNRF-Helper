@@ -75,7 +75,7 @@ Report macOS problems in [GitHub Issues](https://github.com/jitingcn/SlimeNRF-He
 <a id="first-use"></a>
 ## Use the application for the first time
 
-The application opens **Home** on each launch. Use **Language and appearance** to open Settings. If saved preferences cannot be read, the application opens Settings instead and leaves the existing file unchanged.
+The application opens **Home** on each launch. The dropdown at the top right shows the current language. Open it and choose a language by its native name; Home changes immediately. If saved preferences cannot be read, the application opens Settings instead and leaves the existing file unchanged.
 
 Choose **Connect your devices** for the connection guide:
 
@@ -440,12 +440,12 @@ Open **Settings** at the bottom of the sidebar.
 
 - Search setting names and descriptions in the left column. Use **Clear search** to restore the unfiltered list.
 - Choose **General**, **Appearance**, **Devices**, or **About** to jump to that group.
-- Under **Language / 语言**, choose **English** or **简体中文**. Choose **Light** or **Dark** directly. **Theme color** shows every name with a color swatch; checkmarks identify the selected choices. Use Tab or Shift+Tab to move between choices and Enter or Space to select. Drag the divider to resize the settings navigation.
+- The language dropdown offers the same choices as Home. With the dropdown focused, press Enter to open it, use the arrow keys to highlight a language, then press Enter to select it or Escape to cancel. Choose **Light** or **Dark** directly. **Theme color** shows each name with a color swatch; a checkmark identifies the current choice. Drag the divider to resize the settings navigation.
 - Open **Manage devices** in **Devices** to edit remembered hardware. Open **View licenses and notices** in **About** to read the bundled notices.
 - In **Devices**, **Minimal firmware confirmation** is off by default. When enabled, an intentional start action can skip the final confirmation for positively matching firmware. Unknown or conflicting board/profile hints still require explicit compatibility-risk confirmation. This does not disable image-format, MCU, address, device-identity, or ownership checks, and does not start an update when you choose a file.
 - Under **About**, use **Project repositories** to open the application, receiver firmware, tracker firmware, or bootloader repository in your browser.
 
-Language, light or dark appearance, theme color, advanced features, and minimal firmware confirmation take effect immediately. Preferences are saved in the platform's user configuration directory, not the source directory. Without an explicit language choice, Chinese systems use Simplified Chinese and other systems use English. An explicit setting takes precedence. Damaged, unsupported, unreadable, oversized, or non-regular preference inputs are not overwritten. If saving fails, the existing preference file remains intact. The application reports that the change applies only to this session and offers a retry. Switching pages or themes does not recreate communication sessions.
+Language, light or dark appearance, theme color, advanced features, and minimal firmware confirmation take effect immediately. Preferences are saved in the platform's user configuration directory, not the source directory. Until you choose a language, the application uses a supported language matching the system locale, or English if there is no match. Damaged, unsupported, unreadable, oversized, or non-regular preference inputs are not overwritten. If saving fails, the existing preference file remains intact. The application reports that the change applies only to this session and offers a retry. Switching pages or themes does not recreate communication sessions.
 
 Saving runs in the background. Normal application exit waits for the latest preference change to finish saving.
 

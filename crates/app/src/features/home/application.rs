@@ -120,31 +120,46 @@ impl Workbench {
                     .flex()
                     .flex_wrap()
                     .items_start()
-                    .justify_between()
                     .gap_3()
                     .child(home_heading("home.title", "home.subtitle", cx))
                     .child(
-                        Button::new("home-manage-commands")
-                            .ghost()
-                            .icon(IconName::SquareTerminal)
-                            .label(tr("home.action.manage_commands"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_saved_commands(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("home-settings")
-                            .ghost()
-                            .icon(IconName::Settings2)
-                            .label(tr("home.action.settings"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.set_feature_page(FeaturePage::Settings, window, cx) {
-                                    this.focus_settings(window, cx);
-                                    cx.notify();
-                                }
-                            })),
+                        div()
+                            .ml_auto()
+                            .min_w_0()
+                            .max_w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("home-manage-commands")
+                                    .ghost()
+                                    .icon(IconName::SquareTerminal)
+                                    .label(tr("home.action.manage_commands"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_saved_commands(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("home-settings")
+                                    .ghost()
+                                    .icon(IconName::Settings2)
+                                    .label(tr("app.settings.title"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.set_feature_page(FeaturePage::Settings, window, cx)
+                                        {
+                                            this.focus_settings(window, cx);
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(self.language_picker("home-language", cx)),
                     ),
             )
+            .when(self.preferences_io.save_error.is_some(), |page| {
+                page.child(self.preference_save_status(cx))
+            })
             .child(self.home_device_summary(cx))
             .child(self.home_primary_tasks(cx))
             .when(self.has_pinned_saved_commands(), |page| {

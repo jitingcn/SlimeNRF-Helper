@@ -233,10 +233,10 @@ These are current implementation boundaries, not conclusions about FPS, latency,
 <a id="translation-ownership"></a>
 ## Translation ownership
 
-Application text is stored in [locales/en.yml](../locales/en.yml) and [locales/zh-CN.yml](../locales/zh-CN.yml). The filename specifies the language. YAML nesting forms the dotted keys used in code. `rust-i18n` embeds the text at compile time, so release packages do not need separate translation files. English remains the fallback for missing translations.
+Each supported language has one YAML catalog in [locales](../locales). The filename gives the locale code; nested keys form the dotted paths used in code. [The language registry](../crates/app/src/features/settings/store.rs) pairs each preference code with its native display name for Home and Settings. `rust-i18n` embeds the catalogs at compile time, with [English](../locales/en.yml) as the fallback. Release packages need no separate language files.
 
 Keys describe their purpose and do not change when the wording changes. For example, `commands.preset.info.title` is a command name, while `hid.record.device_info` is an HID record type. Both currently display `Device info`, but are maintained separately. Text shares a key under `common` only when both its meaning and its use are the same.
 
 The application owns translated titles, controls, current phases and input hints. Workbench coordinates explicit locale-change propagation to retained capability owners, including replay's `locale_changed` and native analysis/notices title refreshes; synchronization is not deferred until rendering. Input entities, entered values and editor drafts remain unchanged. Existing operation results, errors and history messages retain the language in which they were generated. Device text, command values and user preset names are not translated. The recording core returns its own enums or errors; the application decides how to display them.
 
-The procedure for adding or changing text is in [Change UI translations](DEVELOPMENT.md#translations).
+For catalog maintenance and language registration, see the [translation contributor guide](I18N.md).

@@ -1,6 +1,7 @@
 use super::{Section, Setting, SettingsChoice};
 use crate::{
     application::Workbench,
+    components::language_picker::click_language_option,
     features::settings::store::{AccentColor, Appearance, Language},
 };
 use gpui_kit::component::ActiveTheme as _;
@@ -679,9 +680,8 @@ fn tab_and_reverse_tab_reveal_real_controls_after_section_and_page_jumps(cx: &mu
         window.click("nav-settings", cx);
     })
     .unwrap();
-    tab_to_setting(cx, &fixture, "settings-language-english", "tab");
+    tab_to_setting(cx, &fixture, "settings-language", "tab");
     for target in [
-        "settings-language-simplified-chinese",
         "settings-appearance-light",
         "settings-appearance-dark",
         "settings-accent-neutral",
@@ -704,10 +704,9 @@ fn tab_and_reverse_tab_reveal_real_controls_after_section_and_page_jumps(cx: &mu
         assert!(!window.find("settings-language").visible());
     })
     .unwrap();
-    tab_to_setting(cx, &fixture, "settings-language-english", "tab");
+    tab_to_setting(cx, &fixture, "settings-language", "tab");
 
     for target in [
-        "settings-language-simplified-chinese",
         "settings-appearance-light",
         "settings-appearance-dark",
         "settings-accent-neutral",
@@ -745,15 +744,11 @@ fn tab_and_reverse_tab_reveal_real_controls_after_section_and_page_jumps(cx: &mu
         "settings-accent-neutral",
         "settings-appearance-dark",
         "settings-appearance-light",
-        "settings-language-simplified-chinese",
-        "settings-language-english",
+        "settings-language",
     ] {
         settings_key(cx, &fixture, "shift-tab");
         assert_setting_focus_visible(cx, &fixture, target);
     }
-
-    settings_key(cx, &fixture, "tab");
-    assert_setting_focus_visible(cx, &fixture, "settings-language-simplified-chinese");
 
     settings_key(cx, &fixture, "tab");
     assert_setting_focus_visible(cx, &fixture, "settings-appearance-light");
@@ -1086,7 +1081,15 @@ fn real_preference_controls_apply_immediately_and_save_only_to_the_private_store
             fixture
                 .workbench
                 .update(cx, |this, _| this.scanning_inventory = true);
-            window.click(SettingsChoice::Language(language).id(), cx);
+            let current = fixture.workbench.read(cx).preferences.language;
+            window.click("settings-language", cx);
+            for &option in Language::ALL {
+                let item = window
+                    .within("popup-menu")
+                    .find_by_label(option.native_name());
+                assert_eq!(item.checked() == Some(true), option == current);
+            }
+            click_language_option(language, window, cx);
             fixture.workbench.update(cx, |this, _| {
                 assert!(this.inventory_task.is_none());
                 this.scanning_inventory = false;
@@ -1101,28 +1104,11 @@ fn real_preference_controls_apply_immediately_and_save_only_to_the_private_store
             );
             assert_eq!(window.find("settings-search").value(), Some("language"));
             let title = rust_i18n::t!("app.settings.language.title", locale = language.code());
+            let name = format!("{title}: {}", language.native_name());
             assert_eq!(
                 window.find("settings-language").label(),
-                Some(title.as_ref())
+                Some(name.as_str())
             );
-            let english = window.find("settings-language-english").bounds();
-            let chinese = window.find("settings-language-simplified-chinese").bounds();
-            assert_eq!(
-                window.pixel_snap(english.right()) - window.pixel_snap(english.left()),
-                window.pixel_snap(chinese.right()) - window.pixel_snap(chinese.left())
-            );
-            assert_eq!(
-                window.pixel_snap(english.bottom()) - window.pixel_snap(english.top()),
-                window.pixel_snap(chinese.bottom()) - window.pixel_snap(chinese.top())
-            );
-            for other in Language::ALL {
-                let other_choice = SettingsChoice::Language(other);
-                let control = window.find(other_choice.id());
-                assert!(control.visible());
-                assert_eq!(control.checked(), Some(other == language));
-                let label = rust_i18n::t!(other_choice.label_key(), locale = language.code());
-                assert_eq!(control.label(), Some(label.as_ref()));
-            }
         })
         .unwrap();
         if language == Language::SimplifiedChinese {
@@ -1206,6 +1192,101 @@ fn real_preference_controls_apply_immediately_and_save_only_to_the_private_store
     assert_eq!(document["minimal_firmware_confirmation"], true);
     assert_eq!(document["future"]["nested"][1]["keep"], true);
     cx.update(|cx| assert_eq!(fixture.workbench.read(cx).preferences, stored));
+}
+
+#[gpui_kit::test]
+fn home_language_menu_applies_by_keyboard_and_persists_without_visiting_settings(
+    cx: &mut TestAppContext,
+) {
+    let runtime = crate::app_runtime::AppRuntime::new().unwrap();
+    let _ui_session = crate::test_support::UiTestSession::new(cx);
+    let fixture = fixture_with_executor(cx, 760., 600., runtime.executor(), None);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("nav-home", cx);
+        assert!(window.try_find("settings-language").is_none());
+        let picker = window.find("home-language");
+        assert!(picker.visible());
+        assert_eq!(picker.label(), Some("Language / 语言: English"));
+        for _ in 0..32 {
+            if window.find("home-language").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find("home-language").focused(), Some(true));
+        window.press("space", cx);
+        let menu = window.find("popup-menu");
+        let bounds = menu.bounds();
+        assert!(menu.visible());
+        assert!(bounds.left() >= px(0.));
+        assert!(bounds.right() <= window.viewport_size().width);
+        assert!(bounds.top() >= px(0.));
+        assert!(bounds.bottom() <= window.viewport_size().height);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    settle_settings(cx, &fixture);
+    assert!(!fixture.directory.path().join("preferences.json").exists());
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(window.try_find("popup-menu").is_none());
+        assert_eq!(window.find("home-language").focused(), Some(true));
+        assert_eq!(
+            fixture.workbench.read(cx).preferences.language,
+            Language::English
+        );
+        fixture
+            .workbench
+            .update(cx, |this, _| this.scanning_inventory = true);
+        window.press("enter", cx);
+        let native_name = Language::SimplifiedChinese.native_name();
+        for _ in 0..Language::ALL.len() {
+            if window
+                .within("popup-menu")
+                .find_by_label(native_name)
+                .selected()
+                == Some(true)
+            {
+                break;
+            }
+            window.press("down", cx);
+        }
+        assert_eq!(
+            window
+                .within("popup-menu")
+                .find_by_label(native_name)
+                .selected(),
+            Some(true),
+        );
+        window.press("enter", cx);
+        fixture.workbench.update(cx, |this, _| {
+            assert!(this.inventory_task.is_none());
+            this.scanning_inventory = false;
+        });
+        assert_eq!(
+            fixture.workbench.read(cx).preferences.language,
+            Language::SimplifiedChinese
+        );
+    })
+    .unwrap();
+    settle_settings(cx, &fixture);
+    let saved = std::fs::read(fixture.directory.path().join("preferences.json")).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(document["language"], "zh-CN");
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(window.try_find("popup-menu").is_none());
+        assert!(fixture.workbench.read(cx).active_page == super::FeaturePage::Home);
+        assert_eq!(window.find("home-language").focused(), Some(true));
+        assert_eq!(window.find("home-settings").label(), Some("设置"));
+        let label = window.find("home-language").label().unwrap().to_owned();
+        window.click("home-settings", cx);
+        assert!(window.find("settings-language").visible());
+        assert_eq!(
+            window.find("settings-language").label(),
+            Some(label.as_str())
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

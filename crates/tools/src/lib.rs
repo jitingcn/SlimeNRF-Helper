@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 pub mod notices;
 
+#[cfg(feature = "locales")]
+pub mod locales;
 #[cfg(feature = "cli")]
 pub mod packaging;
 #[cfg(feature = "cli")]

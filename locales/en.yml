@@ -123,9 +123,7 @@ app:
       save: "Cannot save settings at %{path}: %{error}"
       session_only: "Changes apply only to this session because saving failed: %{error}"
     language:
-      english: "English"
       hint: "Choose the language used throughout the app."
-      simplified_chinese: "简体中文"
       title: "Language / 语言"
     notices:
       title: "Licenses and third-party notices"
@@ -1365,13 +1363,13 @@ hid:
     temperature_byte: "Temperature byte"
     temperature_meaning: "Temperature meaning"
     thermal_point: "Thermal point"
-    token: "Token"
     tracker_filter: "Tracker filter"
     tracker_id: "Tracker ID"
     tracker_status: "Tracker status"
     transferred_bytes: "Transferred bytes"
     voltage: "Voltage (V)"
     wom_minutes_wire: "WOM minutes wire"
+    wom_request_id: "Wake-on-motion request ID"
     written_bytes: "Written bytes"
   filter:
     all_categories: "All types"
@@ -1480,7 +1478,6 @@ home:
     back_home: "Back to home"
     next: "Next"
     open_devices: "Open Device setup"
-    settings: "Language and appearance"
     help: "Connection help"
   guide:
     title: "Connect and check your devices"

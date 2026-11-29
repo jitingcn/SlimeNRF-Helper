@@ -233,10 +233,10 @@ HID 页面在表示前通过显式激活初始化保留的订阅、布局和焦�
 <a id="translation-ownership"></a>
 ## 翻译归属
 
-应用文案分别保存在 [locales/en.yml](../locales/en.yml) 和 [locales/zh-CN.yml](../locales/zh-CN.yml)。文件名指定语言，YAML 层级组成代码中的点分键。`rust-i18n` 在编译时嵌入文案，发布包不需要额外的翻译文件。英文仍是缺失翻译时的回退语言。
+每种语言在 [locales](../locales) 中有一个 YAML 文件。文件名指定语言代码，YAML 层级组成代码中的点分键。[语言注册表](../crates/app/src/features/settings/store.rs)将偏好设置存储的语言代码与该语言的自称对应起来，供首页和设置显示。`rust-i18n` 在编译时嵌入文案，缺失翻译时回退到[英文](../locales/en.yml)。发布包不需要额外的语言文件。
 
 键按用途命名，不随文案调整而更名。例如，`commands.preset.info.title` 是命令名称，`hid.record.device_info` 是 HID 记录类型。两者目前都显示 `Device info`，但分别维护。只有含义和用途都相同的文案才共用 `common` 下的键。
 
 应用持有翻译后的标题、控件、当前阶段与输入提示。Workbench 显式向保留的能力所有者传播语言变更，包括回放的 `locale_changed` 及原生分析／版权窗口的标题刷新，不把同步推迟到渲染时。输入实体、已输入的值和编辑草稿保持不变。已生成的操作结果、错误和历史消息保留生成时的语言。设备文本、命令值和用户预设名称不参与翻译。记录内核只返回自身的枚举或错误，由应用层决定如何显示。
 
-新增或修改文案的步骤见[修改界面翻译](DEVELOPMENT.zh-CN.md#translations)。
+翻译文件的维护与语种注册见[翻译贡献指南](I18N.zh-CN.md)。

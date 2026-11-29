@@ -45,6 +45,8 @@ v0.7.0 及更早版本不包含 Linux ARM64 AppImage。[v0.6.0 发布页](https:
 
 ## 文档
 
+界面和文档的一级支持语言为英文和简体中文，其他语种由社区维护。新增界面语言或翻译一篇指南，见[翻译贡献指南](docs/I18N.zh-CN.md)。
+
 - [首次使用](docs/USER_GUIDE.zh-CN.md#first-use)与[用户指南](docs/USER_GUIDE.zh-CN.md)：设备、终端、更新、采集与回放。
 - [开发与打包](docs/DEVELOPMENT.zh-CN.md)：依赖、源码构建、检查、配置和分发。
 - [架构](docs/ARCHITECTURE.zh-CN.md)与[协议及来源](docs/PROTOCOLS.zh-CN.md)：模块边界、格式、身份检查与数值限制。
