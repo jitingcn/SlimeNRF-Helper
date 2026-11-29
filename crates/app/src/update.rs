@@ -47,7 +47,7 @@ pub enum ReceiverAvailability {
     Unconfirmed(String),
 }
 
-/// The OTA stage being observed when the firmware refused an operation.
+/// The OTA stage being observed when a failure status arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OtaStatusPhase {
     Begin,
@@ -59,7 +59,10 @@ pub enum OtaStatusPhase {
 /// ESB failures whose recovery or scope depends on the phase and wire status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OtaFailureKind {
+    /// The receiver requires a direct link for tracker BEGIN (status 0x10, detail 1).
     TrackerBeginNeedsDirectLink,
+    /// Tracker BEGIN returned status 0x10, detail 0, which may come from the receiver or tracker.
+    TrackerBeginUnconfirmedStatus,
     OperationRefused {
         phase: OtaStatusPhase,
         detail: u8,

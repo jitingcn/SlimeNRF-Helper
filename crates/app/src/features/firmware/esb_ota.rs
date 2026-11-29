@@ -32,6 +32,10 @@ const SLOTS: usize = 16;
 const WINDOW: usize = 111; // Leave headroom in the receiver's 128-entry shared ring.
 const QUERY_GAP: Duration = Duration::from_millis(100);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+// A tracker may have to leave a staged relay layout before it can send FW_INFO.
+// Bound how long one silent tracker holds up the receiver's query queue.
+const TRACKER_QUERY_FIRST_FRAGMENT: Duration = Duration::from_secs(10);
+const TRACKER_QUERY_RESEND: Duration = Duration::from_millis(1500);
 // Some receivers reset without a COMPLETE status; observation must stay brief.
 const RECEIVER_ACTIVATION_OBSERVATION: Duration = Duration::from_secs(3);
 const PREFLIGHT_QUERY_RETRY_DRAIN: Duration = Duration::from_millis(500);
@@ -356,17 +360,13 @@ impl<'a, T: Transport> Session<'a, T> {
         self.check_identity()?;
         self.io.write(report)
     }
-    fn write_begin(&mut self, id: u8, image: &FirmwareImage, board: &str) -> Result<(), String> {
-        let report = begin(id, image, board)?;
+    fn write_begin(&mut self, id: u8, report: &mut [u8; 64]) -> Result<(), String> {
         check_cancel(self.cancel)?;
         self.check_identity()?;
         // Even a short or failed HID write may have delivered BEGIN.
-        self.unfinished[if id == RECEIVER_ID {
-            SLOTS
-        } else {
-            id as usize
-        }] = true;
-        self.io.write(&report)
+        self.unfinished[transfer_slot(id)] = true;
+        report[1] = id;
+        self.io.write(report)
     }
     fn records(&mut self, timeout_ms: i32) -> Result<([[u8; 16]; 4], usize), String> {
         check_cancel(self.cancel)?;
@@ -453,8 +453,8 @@ impl<'a, T: Transport> Session<'a, T> {
             Vec::new()
         } else {
             // Retain identity observed during acquisition, admission, or a peer
-            // query. Fresh full metadata still has its bounded three-second
-            // deadline; every later contradictory registration remains fatal.
+            // query. Fresh full metadata is still required; every later
+            // contradictory registration remains fatal.
             // This is session-scoped proof, not a tokenized identity response:
             // an unreported reassignment cannot be detected by this protocol.
             let expected = self.pinned[id as usize].as_ref().unwrap().clone();
@@ -561,6 +561,19 @@ enum QueryPurpose {
     ExecutionPreflight,
 }
 
+enum QueryAttempt {
+    Initial,
+    IncompleteRetry,
+}
+
+struct PendingQuery {
+    id: u8,
+    address: Option<String>,
+    address_bytes: Option<[u8; 6]>,
+    validated: bool,
+    info: Option<Result<FirmwareInfo, String>>,
+}
+
 fn query_with<T: Transport>(
     session: &mut Session<'_, T>,
     receiver: &ReceiverEndpoint,
@@ -578,6 +591,115 @@ fn query_with<T: Transport>(
     )
 }
 
+fn collect_query_info<T: Transport>(
+    session: &mut Session<'_, T>,
+    pending: &mut [PendingQuery],
+    current: usize,
+    attempt: QueryAttempt,
+) -> Result<bool, String> {
+    let id = pending[current].id;
+    let tracker = id != RECEIVER_ID;
+    let wait_for_first = tracker && matches!(attempt, QueryAttempt::Initial);
+    let request = command(QUERY, id);
+    if let Err(error) = session.write(&request) {
+        check_cancel(session.cancel)?;
+        pending[current].info = Some(Err(error));
+        return Ok(false);
+    }
+    let sent_at = session.io.now();
+    let mut deadline = sent_at
+        + if wait_for_first {
+            TRACKER_QUERY_FIRST_FRAGMENT
+        } else {
+            QUERY_TIMEOUT
+        };
+    let mut resend_at = sent_at + TRACKER_QUERY_RESEND;
+    let mut started = false;
+    let mut chunks = InfoChunks::new(id);
+    let mut relay_complete = false;
+    loop {
+        check_cancel(session.cancel)?;
+        let entry = &mut pending[current];
+        let now = session.io.now();
+        let resolved = match &entry.info {
+            Some(Err(_)) => true,
+            Some(Ok(_)) => entry.validated,
+            None => false,
+        };
+        if now >= deadline || relay_complete && resolved {
+            break;
+        }
+        let mut read_until = deadline;
+        if wait_for_first && !started && entry.info.is_none() {
+            if now >= resend_at {
+                if let Err(error) = session.write(&request) {
+                    check_cancel(session.cancel)?;
+                    entry.info = Some(Err(error));
+                    break;
+                }
+                resend_at = session.io.now() + TRACKER_QUERY_RESEND;
+                continue;
+            }
+            read_until = read_until.min(resend_at);
+        }
+        let (records, count) =
+            session.records((read_until - now).as_millis().clamp(1, 100) as i32)?;
+        check_cancel(session.cancel)?;
+        let received_at = session.io.now();
+        for record in &records[..count] {
+            let [kind, slot, fragment, ..] = *record;
+            if kind == 0xff {
+                if let Some(entry) = pending.iter_mut().find(|entry| entry.id == slot)
+                    && let Some(expected) = entry.address_bytes
+                {
+                    if record[2..8] != expected {
+                        // Sticky for queued and completed targets too, even if
+                        // the expected address is restored.
+                        entry.info = Some(Err(format!(
+                            "Tracker slot {slot} was reassigned; query discarded"
+                        )));
+                    } else if slot != id || received_at <= deadline {
+                        entry.validated = true;
+                    }
+                }
+            } else if kind == INFO && slot == id && received_at <= deadline {
+                let entry = &mut pending[current];
+                if fragment < INFO_TRAILER {
+                    if wait_for_first && !started {
+                        // Start a short, absolute collection budget once, even
+                        // if the first delivered body fragment is not chunk 0.
+                        deadline = received_at + QUERY_TIMEOUT;
+                    }
+                    started = true;
+                    if tracker {
+                        relay_complete = false;
+                    }
+                } else if fragment == INFO_TRAILER
+                    && (!tracker || record[3..].iter().all(|byte| *byte == 0))
+                {
+                    // The CRC is in chunk 4; the empty sixth chunk ends the relay.
+                    relay_complete = true;
+                } else {
+                    continue;
+                }
+                if entry.info.is_none() {
+                    let assembled = if tracker {
+                        chunks.push_tracker(record)
+                    } else {
+                        chunks.push(record)
+                    };
+                    match assembled {
+                        Ok(Some(info)) => entry.info = Some(Ok(info)),
+                        Ok(None) => {}
+                        Err(error) => entry.info = Some(Err(error)),
+                    }
+                }
+            }
+        }
+    }
+    Ok(started)
+}
+
 fn query_with_purpose<T: Transport>(
     session: &mut Session<'_, T>,
     receiver: &ReceiverEndpoint,
@@ -586,24 +708,14 @@ fn query_with_purpose<T: Transport>(
     purpose: QueryPurpose,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<QueryResult, String> {
-    struct Pending {
-        id: u8,
-        address: Option<String>,
-        address_bytes: Option<[u8; 6]>,
-        validated: bool,
-        chunks: InfoChunks,
-        info: Option<Result<FirmwareInfo, String>>,
-    }
-
     check_cancel(session.cancel)?;
-    let mut pending = Vec::<Pending>::with_capacity(trackers.len().min(SLOTS) + 1);
+    let mut pending = Vec::<PendingQuery>::with_capacity(trackers.len().min(SLOTS) + 1);
     if include_receiver {
-        pending.push(Pending {
+        pending.push(PendingQuery {
             id: RECEIVER_ID,
             address: None,
             address_bytes: None,
             validated: true,
-            chunks: InfoChunks::new(RECEIVER_ID),
             info: None,
         });
     }
@@ -640,12 +752,11 @@ fn query_with_purpose<T: Transport>(
             let start = (5 - index) * 2;
             u8::from_str_radix(&expected[start..start + 2], 16).unwrap()
         });
-        pending.push(Pending {
+        pending.push(PendingQuery {
             id: link.slot,
             address,
             address_bytes: Some(bytes),
             validated: false,
-            chunks: InfoChunks::new(link.slot),
             info: None,
         });
     }
@@ -658,11 +769,7 @@ fn query_with_purpose<T: Transport>(
         });
     }
 
-    while session.io.now() < session.next_query_at {
-        let remaining = session.next_query_at.saturating_sub(session.io.now());
-        session.records(remaining.as_millis().clamp(1, 100) as i32)?;
-    }
-    check_cancel(session.cancel)?;
+    session.wait_until(session.next_query_at)?;
     let total = pending.len() + failures.len();
     for current in 0..pending.len() {
         let entry = &mut pending[current];
@@ -671,113 +778,55 @@ fn query_with_purpose<T: Transport>(
             // it. Receiver-local information needs no radio admission wait.
             session.wait_for_admission()?;
         }
-        if let Some(expected) = &entry.address
-            && let Some(actual) = &session.addresses[entry.id as usize]
-        {
-            if actual != expected {
-                entry.info = Some(Err(format!("Tracker slot {} address changed", entry.id)));
-            } else {
-                entry.validated = true;
+        if let Some(expected) = &entry.address {
+            let slot = entry.id as usize;
+            if session.address_changed[slot] {
+                entry.info = Some(Err(format!(
+                    "Tracker slot {slot} was reassigned; query discarded"
+                )));
+            } else if let Some(actual) = &session.addresses[slot] {
+                if actual != expected {
+                    entry.info = Some(Err(format!("Tracker slot {slot} address changed")));
+                } else {
+                    entry.validated = true;
+                }
             }
         }
         if entry.info.is_none() {
-            let attempts = match purpose {
-                QueryPurpose::Discovery => 1,
-                QueryPurpose::ExecutionPreflight => 2,
-            };
-            for attempt in 0..attempts {
-                let id = pending[current].id;
-                if let Err(error) = session.write(&command(QUERY, id)) {
-                    check_cancel(session.cancel)?;
-                    pending[current].info = Some(Err(error));
-                    break;
+            let started =
+                collect_query_info(session, &mut pending, current, QueryAttempt::Initial)?;
+            let entry = &pending[current];
+            if matches!(purpose, QueryPurpose::ExecutionPreflight)
+                && (entry.id == RECEIVER_ID || started)
+                && entry.validated
+                && entry.info.is_none()
+            {
+                // One bounded recovery for an incomplete burst. A wholly
+                // silent tracker already used its entire first-fragment budget.
+                // Discard late records without losing sticky identity evidence.
+                session.wait_until(session.io.now() + PREFLIGHT_QUERY_RETRY_DRAIN)?;
+                collect_query_info(
+                    session,
+                    &mut pending,
+                    current,
+                    QueryAttempt::IncompleteRetry,
+                )?;
+            }
+            // Missing trailers exhaust the collection window without discarding
+            // valid metadata. Freeze identity/metadata failures before moving on.
+            let entry = &mut pending[current];
+            if !matches!(entry.info, Some(Err(_))) {
+                if !entry.validated {
+                    entry.info = Some(Err(format!(
+                        "Tracker {} RF address could not be revalidated; refresh receiver discovery",
+                        entry.id
+                    )));
+                } else if entry.info.is_none() {
+                    entry.info = Some(Err(format!(
+                        "Target {} did not return complete firmware information",
+                        entry.id
+                    )));
                 }
-                // The receiver relays every reply through one shared buffer.
-                // Five chunks contain the CRC, but only the sixth (empty) chunk
-                // marks the end of the relay. Never advance on CRC alone.
-                let deadline = session.io.now() + QUERY_TIMEOUT;
-                let mut relay_complete = false;
-                loop {
-                    check_cancel(session.cancel)?;
-                    let entry = &pending[current];
-                    let resolved = match &entry.info {
-                        Some(Err(_)) => true,
-                        Some(Ok(_)) => entry.validated,
-                        None => false,
-                    };
-                    if (relay_complete && resolved) || session.io.now() >= deadline {
-                        break;
-                    }
-                    let remaining_ms = deadline.saturating_sub(session.io.now()).as_millis();
-                    if remaining_ms == 0 {
-                        break;
-                    }
-                    let (records, length) = session.records(remaining_ms.min(100) as i32)?;
-                    check_cancel(session.cancel)?;
-                    for record in &records[..length] {
-                        if record[0] == 0xff {
-                            if let Some(entry) =
-                                pending.iter_mut().find(|entry| entry.id == record[1])
-                                && let Some(expected) = entry.address_bytes
-                            {
-                                if record[2..8] != expected {
-                                    // Sticky for queued and completed targets too,
-                                    // even if the expected address is restored.
-                                    entry.info = Some(Err(format!(
-                                        "Tracker slot {} was reassigned; query discarded",
-                                        entry.id
-                                    )));
-                                } else {
-                                    entry.validated = true;
-                                }
-                            }
-                        } else {
-                            let entry = &mut pending[current];
-                            if record[0] == INFO && record[1] == entry.id && record[2] == 5 {
-                                relay_complete = true;
-                            }
-                            if entry.info.is_none() {
-                                match entry.chunks.push(record) {
-                                    Ok(Some(info)) => entry.info = Some(Ok(info)),
-                                    Ok(None) => {}
-                                    Err(error) => entry.info = Some(Err(error)),
-                                }
-                            }
-                        }
-                    }
-                }
-                let entry = &pending[current];
-                if attempt + 1 < attempts && entry.validated && entry.info.is_none() {
-                    // Discard late INFO without losing cancellation or sticky
-                    // identity observations. The protocol has no transaction token.
-                    let drain_until = session.io.now() + PREFLIGHT_QUERY_RETRY_DRAIN;
-                    while session.io.now() < drain_until {
-                        let remaining = drain_until.saturating_sub(session.io.now());
-                        session.records(remaining.as_millis().clamp(1, 100) as i32)?;
-                    }
-                    check_cancel(session.cancel)?;
-                    pending[current].chunks = InfoChunks::new(id);
-                    continue;
-                }
-                // A missing trailer consumes only this attempt's response budget;
-                // retain valid metadata. A radio reply arriving after timeout can
-                // still overlap a later request without a transaction token.
-                // Freeze unresolved results before advancing to another target.
-                let entry = &mut pending[current];
-                if !matches!(entry.info, Some(Err(_))) {
-                    if !entry.validated {
-                        entry.info = Some(Err(format!(
-                            "Tracker {} RF address could not be revalidated; refresh receiver discovery",
-                            entry.id
-                        )));
-                    } else if entry.info.is_none() {
-                        entry.info = Some(Err(format!(
-                            "Target {} did not return complete firmware information",
-                            entry.id
-                        )));
-                    }
-                }
-                break;
             }
         }
         check_cancel(session.cancel)?;
@@ -1316,6 +1365,14 @@ struct TransferState {
     verified: bool,
 }
 
+fn transfer_slot(id: u8) -> usize {
+    if id == RECEIVER_ID {
+        SLOTS
+    } else {
+        usize::from(id)
+    }
+}
+
 #[derive(Debug)]
 enum BatchError {
     Failed(String),
@@ -1338,22 +1395,207 @@ fn fail_tracker_begin(
     let cancelled = check_cancel(cancel).err();
     for index in indices {
         let result = &mut results[index];
-        result.outcome = if let Some(error) = &cancelled {
-            UpdateOutcome::Failed(error.clone())
-        } else {
+        if let Some(error) = &cancelled {
+            result.outcome = UpdateOutcome::Failed(error.clone());
+        } else if !matches!(result.outcome, UpdateOutcome::OtaFailed(_)) {
             let kind = if slots & (1 << result.target.id) != 0 {
                 OtaFailureKind::BeginUnconfirmed
             } else {
                 OtaFailureKind::BeginPeerUnconfirmed { slots }
             };
-            UpdateOutcome::OtaFailed(OtaFailure {
+            result.outcome = UpdateOutcome::OtaFailed(OtaFailure {
                 kind,
                 diagnostic: diagnostic.map(str::to_owned),
                 abort_error: None,
-            })
-        };
+            });
+        }
     }
     BatchError::TrackerAdmissionUncertain { slots }
+}
+
+// Receiver 4cf7079 expires an unacknowledged radio BEGIN after 15 seconds.
+const BEGIN_CONFIRMATION: Duration = Duration::from_secs(15);
+const BEGIN_RETRY_BACKOFF: Duration = Duration::from_secs(3);
+const TRACKER_BEGIN_RETRIES: u8 = 2;
+// Tracker 8747bcf's in-place engine can silently reboot after 10 seconds without DATA.
+const TRACKER_RAM_NO_DATA: Duration = Duration::from_secs(10);
+
+fn wait_begin<T: Transport>(
+    session: &mut Session<'_, T>,
+    states: &mut Vec<TransferState>,
+    results: &mut [TargetOutcome],
+    report: &mut [u8; 64],
+    started: Duration,
+    progress: &mut dyn FnMut(Progress),
+    telemetry: &mut Telemetry,
+) -> Result<(), BatchError> {
+    let trackers = states[0].id != RECEIVER_ID;
+    let submitted = states.len();
+    let mut retries_left = if trackers { TRACKER_BEGIN_RETRIES } else { 0 };
+    let now = session.io.now();
+    let mut deadline = now + BEGIN_CONFIRMATION;
+    let mut retry_at = now + BEGIN_RETRY_BACKOFF;
+    let mut ready_at = [None; SLOTS + 1];
+    let mut fresh_after = None;
+    let mut uncertain = 0_u16;
+
+    let wait_result = 'listen: loop {
+        let now = session.io.now();
+        if now >= deadline {
+            break Ok(());
+        }
+        let wake_at = if retries_left == 0 || fresh_after.is_some() {
+            deadline
+        } else {
+            deadline.min(retry_at)
+        };
+        let timeout_ms = wake_at.saturating_sub(now).as_millis().clamp(1, 100) as i32;
+        let (records, count) = match session.records(timeout_ms) {
+            Ok(frame) => frame,
+            Err(error) => break Err(error),
+        };
+        let observed_at = session.io.now();
+        if observed_at > deadline {
+            break Ok(());
+        }
+        for status in records[..count].iter().filter_map(Status::parse) {
+            let Some(position) = states.iter().position(|state| state.id == status.id) else {
+                continue;
+            };
+            let slot = transfer_slot(status.id);
+            if (trackers && uncertain & (1 << slot) != 0) || status.is_begin_busy() {
+                continue;
+            }
+            if let Some(kind) = status.refusal(OtaStatusPhase::Begin) {
+                if kind == OtaFailureKind::TrackerBeginUnconfirmedStatus {
+                    // Expiry may mean the tracker entered OTA but its reply was lost.
+                    uncertain |= 1 << slot;
+                    results[states[position].index].outcome = UpdateOutcome::OtaFailed(kind.into());
+                } else {
+                    let state = states.remove(position);
+                    results[state.index].outcome = refusal_outcome(session, state.id, kind);
+                }
+            } else if let Some(error) = status.failure().or_else(|| match status.code {
+                0x14 => Some("Device rejected OTA sequence/byte count".into()),
+                6 if trackers => Some("Device reported OTA completion before transfer".into()),
+                _ => None,
+            }) {
+                let state = states.remove(position);
+                results[state.index].outcome =
+                    UpdateOutcome::Failed(session.fail_and_abort(state.id, error));
+            } else if matches!(status.code, 1 | 2) {
+                let oversized_roster = trackers && usize::from(status.participants) > submitted;
+                if status.next == 0 && status.bytes == 0 && status.ring == 0 && !oversized_roster {
+                    ready_at[slot] = Some(observed_at);
+                    continue;
+                }
+                // Check every status, including one after READY while a peer waits.
+                let error = if oversized_roster {
+                    "Receiver OTA roster includes a tracker outside this batch".into()
+                } else {
+                    "Device retained an earlier OTA session; abort and query again".into()
+                };
+                if trackers {
+                    uncertain |= 1 << slot;
+                    results[states[position].index].outcome =
+                        UpdateOutcome::OtaFailed(OtaFailure {
+                            diagnostic: Some(error),
+                            ..OtaFailureKind::BeginUnconfirmed.into()
+                        });
+                } else {
+                    let state = states.remove(position);
+                    results[state.index].outcome =
+                        UpdateOutcome::Failed(session.fail_and_abort(state.id, error));
+                }
+            }
+        }
+        telemetry.outcomes(results, observed_at);
+        telemetry.publish(observed_at, progress);
+        if uncertain != 0 || states.is_empty() {
+            break Ok(());
+        }
+        if states
+            .iter()
+            .all(|state| ready_at[transfer_slot(state.id)].is_some())
+        {
+            if trackers && observed_at - started >= TRACKER_RAM_NO_DATA {
+                // After the RAM engine's no-DATA window, every peer must
+                // still be reporting once the last BEGIN has resolved.
+                let since = *fresh_after.get_or_insert(observed_at);
+                if states
+                    .iter()
+                    .any(|state| ready_at[transfer_slot(state.id)] < Some(since))
+                {
+                    continue;
+                }
+            }
+            break Ok(());
+        }
+
+        let now = session.io.now();
+        if retries_left != 0 && now >= retry_at && now < deadline {
+            if now < session.next_begin_at || now - started >= TRACKER_RAM_NO_DATA {
+                retries_left = 0;
+                continue;
+            }
+            // The current receiver ignores duplicate participation. The older
+            // relay requeues just this slot, and an active tracker ignores
+            // duplicate BEGIN. Do not replay after READY or firmware DATA.
+            for state in states
+                .iter()
+                .filter(|state| ready_at[transfer_slot(state.id)].is_none())
+            {
+                if let Err(error) = session.write_begin(state.id, report) {
+                    break 'listen Err(error);
+                }
+            }
+            retries_left -= 1;
+            let now = session.io.now();
+            retry_at = now + BEGIN_RETRY_BACKOFF;
+            // A deferred request may only have entered the receiver on this
+            // write. A queued duplicate does not extend the receiver's timer.
+            deadline = now + BEGIN_CONFIRMATION;
+        }
+    };
+
+    if trackers {
+        let slots = states
+            .iter()
+            .filter(|state| {
+                ready_at[transfer_slot(state.id)]
+                    .is_none_or(|at| fresh_after.is_some_and(|since| at < since))
+            })
+            .fold(uncertain, |slots, state| slots | (1 << state.id));
+        if slots != 0 {
+            // DATA feeds one shared ring irrespective of the slot in its
+            // HID report. Best-effort ABORT is not proof of cleanup.
+            return Err(fail_tracker_begin(
+                results,
+                states.iter().map(|state| state.index),
+                slots,
+                wait_result.as_ref().err().map(String::as_str),
+                session.cancel,
+            ));
+        }
+    }
+    wait_result?;
+    check_cancel(session.cancel)?;
+    if let Some(state) = states.first()
+        && state.id == RECEIVER_ID
+        && ready_at[SLOTS].is_none()
+    {
+        results[state.index].outcome = UpdateOutcome::Failed(session.fail_and_abort(
+            state.id,
+            format!(
+                "Target {} did not acknowledge ESB command 0x{BEGIN:02X}",
+                state.id
+            ),
+        ));
+        states.clear();
+        telemetry.outcomes(results, session.io.now());
+        telemetry.publish(session.io.now(), progress);
+    }
+    Ok(())
 }
 
 fn run_batch<T: Transport>(
@@ -1370,9 +1612,11 @@ fn run_batch<T: Transport>(
         telemetry.preparation(index, OtaPreparation::StartingUpdate, session.io.now());
     }
     telemetry.publish(session.io.now(), progress);
+    let mut report = begin(results[indices[0]].target.id, image, board)?;
+    let started = session.io.now();
     for &index in indices {
         let id = results[index].target.id;
-        if let Err(error) = session.write_begin(id, image, board) {
+        if let Err(error) = session.write_begin(id, &mut report) {
             let slots = indices
                 .iter()
                 .map(|&index| results[index].target.id)
@@ -1398,15 +1642,12 @@ fn run_batch<T: Transport>(
             verified: false,
         });
     }
-    phase(
+    wait_begin(
         session,
         &mut states,
         results,
-        BEGIN,
-        image,
-        board,
-        Duration::from_secs(15),
-        &[1, 2],
+        &mut report,
+        started,
         progress,
         telemetry,
     )?;
@@ -1435,7 +1676,6 @@ fn run_batch<T: Transport>(
         results,
         VERIFY,
         image,
-        board,
         Duration::from_secs(30),
         &[3],
         progress,
@@ -1463,7 +1703,6 @@ fn run_batch<T: Transport>(
             results,
             ACTIVATE,
             image,
-            board,
             Duration::from_secs(20),
             &[6],
             progress,
@@ -1486,7 +1725,6 @@ fn phase<T: Transport>(
     results: &mut [TargetOutcome],
     opcode: u8,
     image: &FirmwareImage,
-    board: &str,
     timeout: Duration,
     accepted: &[u8],
     progress: &mut dyn FnMut(Progress),
@@ -1495,27 +1733,19 @@ fn phase<T: Transport>(
     let deadline = session.io.now() + timeout;
     let mut retry = session.io.now() + Duration::from_secs(3);
     let status_phase = match opcode {
-        BEGIN => OtaStatusPhase::Begin,
         VERIFY => OtaStatusPhase::Verify,
         ACTIVATE => OtaStatusPhase::Activate,
         _ => unreachable!("unsupported OTA phase opcode {opcode:#04x}"),
     };
-    let slot = |id| {
-        if id == RECEIVER_ID {
-            SLOTS
-        } else {
-            usize::from(id)
-        }
-    };
     let mut done = [false; SLOTS + 1];
     if opcode == VERIFY {
         for state in states.iter() {
-            done[slot(state.id)] = state.verified;
+            done[transfer_slot(state.id)] = state.verified;
         }
     }
-    let mut stale_slots = 0;
     let wait_result = 'listen: loop {
-        if states.iter().all(|state| done[slot(state.id)]) || session.io.now() >= deadline {
+        if states.iter().all(|state| done[transfer_slot(state.id)]) || session.io.now() >= deadline
+        {
             break Ok(());
         }
         let (records, count) = match session.records(100) {
@@ -1526,29 +1756,21 @@ fn phase<T: Transport>(
             let Some(position) = states.iter().position(|s| s.id == status.id) else {
                 continue;
             };
-            let acknowledged = done[slot(status.id)];
-            // READY is not final while another tracker's BEGIN is pending. A
-            // later terminal status can remove that member before any DATA.
-            if acknowledged && opcode != BEGIN {
+            if done[transfer_slot(status.id)] {
                 continue;
             }
             if let Some(kind) = status.refusal(status_phase) {
                 let state = states.remove(position);
                 results[state.index].outcome = refusal_outcome(session, state.id, kind);
-            } else if let Some(error) = status.failure().or_else(|| match status.code {
-                0x14 => Some("Device rejected OTA sequence/byte count".into()),
-                6 if opcode == BEGIN && status.id != RECEIVER_ID => {
-                    Some("Device reported OTA completion before transfer".into())
-                }
-                _ => None,
+            } else if let Some(error) = status.failure().or_else(|| {
+                (status.code == 0x14).then(|| "Device rejected OTA sequence/byte count".into())
             }) {
                 let state = states.remove(position);
                 results[state.index].outcome =
                     UpdateOutcome::Failed(session.fail_and_abort(state.id, error));
-            } else if !acknowledged && accepted.contains(&status.code) {
-                if (opcode == VERIFY || opcode == ACTIVATE)
-                    && (status.next != image.data.len().div_ceil(PAYLOAD)
-                        || status.bytes as usize != image.data.len())
+            } else if accepted.contains(&status.code) {
+                if status.next != image.data.len().div_ceil(PAYLOAD)
+                    || status.bytes as usize != image.data.len()
                 {
                     let state = states.remove(position);
                     results[state.index].outcome = UpdateOutcome::Failed(session.fail_and_abort(
@@ -1557,72 +1779,32 @@ fn phase<T: Transport>(
                     ));
                     continue;
                 }
-                if opcode == BEGIN && (status.next != 0 || status.bytes != 0) {
-                    let state = states.remove(position);
-                    let error =
-                        "Device retained an earlier OTA session; abort and query again".into();
-                    results[state.index].outcome = if state.id == RECEIVER_ID {
-                        UpdateOutcome::Failed(session.fail_and_abort(state.id, error))
-                    } else {
-                        stale_slots |= 1 << state.id;
-                        UpdateOutcome::OtaFailed(OtaFailure {
-                            diagnostic: Some(error),
-                            ..OtaFailureKind::BeginUnconfirmed.into()
-                        })
-                    };
-                } else {
-                    done[slot(status.id)] = true;
-                    // The receiver may omit its final DATA status. A matching
-                    // VERIFY_OK proves those bytes without implying activation.
-                    if opcode == VERIFY {
-                        telemetry.verified_bytes(states[position].index);
-                    }
-                    if opcode == ACTIVATE {
-                        results[states[position].index].outcome = UpdateOutcome::Completed;
-                        session.retire(status.id);
-                    }
+                done[transfer_slot(status.id)] = true;
+                // The receiver may omit its final DATA status. A matching
+                // VERIFY_OK proves those bytes without implying activation.
+                if opcode == VERIFY {
+                    telemetry.verified_bytes(states[position].index);
+                }
+                if opcode == ACTIVATE {
+                    results[states[position].index].outcome = UpdateOutcome::Completed;
+                    session.retire(status.id);
                 }
             }
         }
         telemetry.outcomes(results, session.io.now());
         telemetry.publish(session.io.now(), progress);
-        if stale_slots != 0 {
-            break Ok(());
-        }
         if session.io.now() >= retry && session.io.now() < deadline {
-            for state in states.iter().filter(|s| !done[slot(s.id)]) {
-                let written = if opcode == BEGIN {
-                    session.write_begin(state.id, image, board)
-                } else {
-                    session.write(&command(opcode, state.id))
-                };
-                if let Err(error) = written {
+            for state in states.iter().filter(|s| !done[transfer_slot(s.id)]) {
+                if let Err(error) = session.write(&command(opcode, state.id)) {
                     break 'listen Err(error);
                 }
             }
             retry = session.io.now() + Duration::from_secs(3);
         }
     };
-    if opcode == BEGIN {
-        let slots = states
-            .iter()
-            .filter(|s| s.id != RECEIVER_ID && !done[slot(s.id)])
-            .fold(stale_slots, |slots, state| slots | (1 << state.id));
-        if slots != 0 {
-            // DATA feeds one shared ring, irrespective of the slot in the HID
-            // report. A targeted ABORT is cleanup, not proof of its delivery.
-            return Err(fail_tracker_begin(
-                results,
-                states.iter().map(|state| state.index),
-                slots,
-                wait_result.as_ref().err().map(String::as_str),
-                session.cancel,
-            ));
-        }
-    }
     wait_result?;
     states.retain(|state| {
-        if done[slot(state.id)] {
+        if done[transfer_slot(state.id)] {
             true
         } else {
             results[state.index].outcome = UpdateOutcome::Failed(session.fail_and_abort(

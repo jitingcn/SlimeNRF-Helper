@@ -4,6 +4,7 @@ use slimenrf_firmware_image::image::FirmwareImage;
 
 pub(super) const QUERY: u8 = 0xf0;
 pub(super) const INFO: u8 = 0xf1;
+pub(super) const INFO_TRAILER: u8 = 5;
 pub(super) const BEGIN: u8 = 0xf2;
 pub(super) const DATA: u8 = 0xf3;
 pub(super) const STATUS: u8 = 0xf4;
@@ -60,6 +61,7 @@ pub(super) struct Status {
     pub next: usize,
     pub bytes: u32,
     pub ring: u8,
+    pub participants: u8,
     pub detail: u8,
 }
 
@@ -71,6 +73,7 @@ impl Status {
             next: u16::from_be_bytes([record[3], record[4]]) as usize,
             bytes: u32::from_le_bytes(record[5..9].try_into().unwrap()),
             ring: record[9],
+            participants: record[10],
             detail: record[11],
         })
     }
@@ -79,18 +82,21 @@ impl Status {
         if self.code != UPDATE_NOT_ALLOWED {
             return None;
         }
-        // The receiver supplies this detail only when refusing a tracker BEGIN.
-        if phase == OtaStatusPhase::Begin
-            && self.id < super::SLOTS as u8
-            && self.detail == BEGIN_DIRECT_LINK_REQUIRED
-        {
-            Some(OtaFailureKind::TrackerBeginNeedsDirectLink)
-        } else {
-            Some(OtaFailureKind::OperationRefused {
-                phase,
-                detail: self.detail,
-            })
+        if phase == OtaStatusPhase::Begin && self.id < super::SLOTS as u8 {
+            match self.detail {
+                // The receiver can synthesize a generic error on expiry,
+                // whether or not the tracker received the radio BEGIN.
+                0 => return Some(OtaFailureKind::TrackerBeginUnconfirmedStatus),
+                BEGIN_DIRECT_LINK_REQUIRED => {
+                    return Some(OtaFailureKind::TrackerBeginNeedsDirectLink);
+                }
+                _ => {}
+            }
         }
+        Some(OtaFailureKind::OperationRefused {
+            phase,
+            detail: self.detail,
+        })
     }
 
     pub fn is_begin_busy(self) -> bool {
@@ -125,16 +131,38 @@ impl InfoChunks {
         Self { bytes, seen: 0 }
     }
 
-    pub fn push(&mut self, record: &[u8; 16]) -> Result<Option<FirmwareInfo>, String> {
-        if record[0] != INFO || record[1] != self.bytes[1] || record[2] >= 5 {
+    pub fn push_tracker(&mut self, record: &[u8; 16]) -> Result<Option<FirmwareInfo>, String> {
+        let [kind, slot, fragment, ..] = *record;
+        if kind != INFO || slot != self.bytes[1] || fragment > INFO_TRAILER {
             return Ok(None);
         }
+        // The relay emits ordered bursts. Neither a new start, an end marker,
+        // nor a gap may leave old payload bytes eligible to complete a burst.
+        let prefix = (1_u8 << fragment) - 1;
+        if fragment == 0 || fragment == INFO_TRAILER || self.seen < prefix {
+            self.seen = 0;
+        }
+        if self.seen == prefix {
+            self.push_payload(record)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn push(&mut self, record: &[u8; 16]) -> Result<Option<FirmwareInfo>, String> {
+        if record[0] != INFO || record[1] != self.bytes[1] || record[2] >= INFO_TRAILER {
+            return Ok(None);
+        }
+        self.push_payload(record)
+    }
+
+    fn push_payload(&mut self, record: &[u8; 16]) -> Result<Option<FirmwareInfo>, String> {
         let index = record[2] as usize;
         let start = 2 + 13 * index;
         let count = 13.min(66 - start);
         self.bytes[start..start + count].copy_from_slice(&record[3..3 + count]);
         self.seen |= 1 << index;
-        if self.seen != 0x1f {
+        if self.seen != (1 << INFO_TRAILER) - 1 {
             return Ok(None);
         }
         let b = &self.bytes;

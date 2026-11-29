@@ -192,7 +192,6 @@ struct Emulator {
     completions: Vec<(u8, Duration)>,
     dropped_info_chunks: usize,
     reassign_after_complete: Option<(u8, usize)>,
-    delayed_info: Option<(u8, Duration)>,
     delayed_records: Option<(Duration, Vec<[u8; 16]>)>,
     incomplete_info: Option<(u8, usize)>,
     dropped_query_fragments: BTreeMap<(u8, usize), Vec<u8>>,
@@ -280,7 +279,6 @@ impl Emulator {
             completions: Vec::new(),
             dropped_info_chunks: 0,
             reassign_after_complete: None,
-            delayed_info: None,
             delayed_records: None,
             incomplete_info: None,
             dropped_query_fragments: BTreeMap::new(),
@@ -407,14 +405,7 @@ impl Transport for Emulator {
                     if let Some(dropped) = self.dropped_query_fragments.remove(&(id, attempt)) {
                         records.retain(|record| !dropped.contains(&record[2]));
                     }
-                    if let Some(delay) =
-                        self.delayed_query_replies
-                            .remove(&(id, attempt))
-                            .or_else(|| {
-                                self.delayed_info
-                                    .and_then(|(slot, delay)| (id == slot).then_some(delay))
-                            })
-                    {
+                    if let Some(delay) = self.delayed_query_replies.remove(&(id, attempt)) {
                         self.delayed_records = Some((self.time + delay, records));
                         return Ok(());
                     }
@@ -856,10 +847,10 @@ fn missing_trailer_uses_only_its_target_deadline_then_continues_without_resendin
             session.io.query_writes,
             [
                 (0, Duration::from_millis(100)),
-                (1, Duration::from_millis(3100))
+                (1, Duration::from_millis(3200)),
             ]
         );
-        assert_eq!(session.io.time, Duration::from_millis(3300));
+        assert_eq!(session.io.time, Duration::from_millis(3400));
         assert_eq!(result.trackers.last().unwrap().id, 1);
         if corrupt {
             assert_eq!(result.trackers.len(), 1);
@@ -874,7 +865,7 @@ fn missing_trailer_uses_only_its_target_deadline_then_continues_without_resendin
 
 #[test]
 fn late_identity_must_arrive_within_its_own_target_deadline() {
-    for at in [3000, 3200] {
+    for at in [3100, 3300] {
         let cancel = AtomicBool::new(false);
         let mut io = Emulator::new(&[0, 1]);
         io.delay_addresses = true;
@@ -891,11 +882,11 @@ fn late_identity_must_arrive_within_its_own_target_deadline() {
         assert_eq!(session.io.query_writes.len(), 2);
         assert_eq!(
             session.io.query_writes[1].1,
-            Duration::from_millis(at.min(3100))
+            Duration::from_millis(at.min(3200))
         );
         assert_eq!(result.trackers.last().unwrap().id, 1);
         assert_eq!(session.addresses[0], target(0).address);
-        if at == 3000 {
+        if at == 3100 {
             assert_eq!(result.trackers.len(), 2);
             assert!(result.failures.is_empty());
         } else {
@@ -954,6 +945,32 @@ fn cancellation_during_initial_drain_or_current_query_stops_querying() {
 }
 
 #[test]
+fn cancellation_during_tracker_polling_prevents_more_requests() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut io = Emulator::new(&[0, 1]);
+    io.silent_query = Some(0);
+    io.cancel_on_read_at = Some((Duration::from_millis(1700), cancel.clone()));
+    let mut session = Session::new(io, &cancel);
+    let error = query_with(
+        &mut session,
+        &endpoint(),
+        &links(&[0, 1]),
+        false,
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(error.contains("cancelled"));
+    assert_eq!(
+        session.io.query_writes,
+        [
+            (0, Duration::from_millis(100)),
+            (0, Duration::from_millis(1600)),
+        ]
+    );
+    assert_eq!(session.io.time, Duration::from_millis(1700));
+}
+
+#[test]
 fn silent_or_corrupt_query_preserves_other_trackers_with_individual_deadlines() {
     for corrupt in [false, true] {
         let cancel = AtomicBool::new(false);
@@ -982,18 +999,13 @@ fn silent_or_corrupt_query_preserves_other_trackers_with_individual_deadlines() 
         }));
         assert_eq!(result.trackers.len(), 1);
         assert_eq!(result.trackers[0].id, 1);
+        let (peer_at, requests) = if corrupt { (300, 1) } else { (10100, 7) };
+        assert_eq!(session.io.query_writes.len(), requests + 1);
         assert_eq!(
-            session.io.query_writes,
-            [
-                (0, Duration::from_millis(100)),
-                (1, Duration::from_millis(if corrupt { 300 } else { 3100 })),
-            ]
+            session.io.query_writes[requests],
+            (1, Duration::from_millis(peer_at))
         );
-        if corrupt {
-            assert!(session.io.time < Duration::from_millis(3100));
-        } else {
-            assert_eq!(session.io.time, Duration::from_millis(3300));
-        }
+        assert_eq!(session.io.time, Duration::from_millis(peer_at + 200));
     }
 }
 
@@ -1060,12 +1072,12 @@ fn silent_and_corrupt_targets_keep_individual_errors_and_partial_success() {
             .iter()
             .any(|(id, e)| *id == 1 && e.contains("CRC"))
     );
-    assert_eq!(session.io.time, Duration::from_millis(3700));
-    assert_eq!(session.io.query_writes.len(), 4);
+    assert_eq!(session.io.time, Duration::from_millis(10700));
+    assert_eq!(session.io.query_writes.len(), 10);
 }
 
 #[test]
-fn each_no_response_gets_three_seconds_after_its_write_and_caps_reads() {
+fn silent_queries_have_bounded_receiver_and_tracker_deadlines_and_cap_reads() {
     let cancel = AtomicBool::new(false);
     let mut io = Emulator::new(&[0, 1]);
     io.queue_address(0);
@@ -1091,17 +1103,17 @@ fn each_no_response_gets_three_seconds_after_its_write_and_caps_reads() {
             .iter()
             .all(|(_, e)| e.contains("did not return complete"))
     );
-    let last_write_end = Duration::from_millis(6121);
-    let deadline = last_write_end + Duration::from_secs(3);
+    let deadline = Duration::from_millis(23121);
     assert_eq!(session.io.time, deadline);
     assert_eq!(
-        session.io.query_writes,
-        [
-            (RECEIVER_ID, Duration::from_millis(100)),
-            (0, Duration::from_millis(3107)),
-            (1, Duration::from_millis(6114)),
-        ]
+        session.io.query_writes[0],
+        (RECEIVER_ID, Duration::from_millis(100))
     );
+    assert!(session.io.query_writes[1..].iter().copied().eq(
+        [(0, 3107), (1, 13114)].into_iter().flat_map(|(id, first)| {
+            (0..7).map(move |retry| (id, Duration::from_millis(first + 1507 * retry)))
+        })
+    ));
     let reads: Vec<_> = session
         .io
         .query_reads
@@ -1110,10 +1122,12 @@ fn each_no_response_gets_three_seconds_after_its_write_and_caps_reads() {
         .collect();
     assert_eq!(reads[0].0, Duration::from_millis(107));
     assert!(reads.iter().all(|(at, timeout, writes)| {
-        let deadline = session.io.query_writes[*writes - 1].1
-            + Duration::from_millis(7)
-            + Duration::from_secs(3);
-        *at + Duration::from_millis(*timeout as u64) <= deadline
+        let read_until = session
+            .io
+            .query_writes
+            .get(*writes)
+            .map_or(deadline, |(_, at)| *at);
+        *at + Duration::from_millis(*timeout as u64) <= read_until
     }));
     assert!(reads.last().unwrap().1 < 100);
 }
@@ -1140,7 +1154,7 @@ fn query_waits_for_identity_within_its_deadline_not_the_flash_pin_timeout() {
             session.io.query_writes,
             [
                 (0, Duration::from_millis(100)),
-                (1, Duration::from_millis(if missing { 3100 } else { 400 })),
+                (1, Duration::from_millis(if missing { 3200 } else { 400 })),
             ]
         );
         if missing {
@@ -1152,11 +1166,11 @@ fn query_waits_for_identity_within_its_deadline_not_the_flash_pin_timeout() {
                     .1
                     .contains("RF address could not be revalidated")
             );
-            assert_eq!(session.io.time, Duration::from_millis(3300));
+            assert_eq!(session.io.time, Duration::from_millis(3400));
         } else {
             assert_eq!(result.trackers.len(), 2);
             assert!(result.failures.is_empty());
-            assert!(session.io.time < Duration::from_millis(3100));
+            assert!(session.io.time < Duration::from_millis(3200));
         }
     }
 }
@@ -2113,9 +2127,8 @@ fn cancellation_at_begin_gate_never_sends_begin_or_abort() {
     session.pin(0, target(0).address.as_deref()).unwrap();
     cancel.store(true, Ordering::Relaxed);
 
-    let error = session
-        .write_begin(0, &image(3), &info().board_target)
-        .unwrap_err();
+    let mut report = protocol::begin(0, &image(3), &info().board_target).unwrap();
+    let error = session.write_begin(0, &mut report).unwrap_err();
     assert!(error.contains("cancelled"), "{error}");
     session.abort(0).unwrap();
     assert!(session.io.writes.is_empty());
@@ -2195,7 +2208,6 @@ fn phase_verification_and_complete_require_both_final_counters() {
                 &mut outcomes,
                 opcode,
                 &image(2),
-                &info().board_target,
                 Duration::from_secs(1),
                 &[code],
                 &mut |_| {},
@@ -2321,7 +2333,7 @@ fn activation_progress_or_incomplete_complete_is_never_success() {
 }
 
 #[test]
-fn flash_preflight_uses_shared_query_trailer_and_one_address_response_deadline() {
+fn flash_preflight_uses_shared_query_trailer_and_bounded_identity_wait() {
     let cancel = AtomicBool::new(false);
     let mut io = Emulator::new(&[0, 1]);
     io.shared_query_mailbox = true;
@@ -2378,10 +2390,10 @@ fn flash_preflight_uses_shared_query_trailer_and_one_address_response_deadline()
             .1;
         assert_eq!(
             session.io.time - requested,
-            if missing_address {
-                Duration::from_secs(3)
+            if incomplete_info {
+                Duration::from_secs(10)
             } else {
-                Duration::from_millis(6500)
+                Duration::from_millis(3100)
             }
         );
         assert_eq!(
@@ -2391,7 +2403,7 @@ fn flash_preflight_uses_shared_query_trailer_and_one_address_response_deadline()
                 .iter()
                 .filter(|(id, _)| *id == 0)
                 .count(),
-            if missing_address { 1 } else { 2 }
+            if incomplete_info { 7 } else { 1 }
         );
         assert!(session.io.begin_writes.is_empty());
         assert!(session.io.abort_writes.is_empty());
@@ -2431,7 +2443,7 @@ fn flash_preflight_missing_trailer_waits_only_its_deadline_and_keeps_valid_info(
         .find(|(id, _)| *id == 1)
         .unwrap()
         .1;
-    assert_eq!(one - zero, Duration::from_secs(3));
+    assert_eq!(one - zero, Duration::from_millis(3100));
     assert_eq!(
         session
             .io
@@ -2477,7 +2489,7 @@ fn flash_preflight_retries_one_lost_payload_fragment_before_begin() {
     );
     assert_eq!(
         session.io.query_writes[2].1 - session.io.query_writes[1].1,
-        Duration::from_millis(3500)
+        Duration::from_millis(3600)
     );
     let first_begin = session
         .io
@@ -2508,14 +2520,18 @@ fn flash_preflight_retries_one_lost_payload_fragment_before_begin() {
 }
 
 #[test]
-fn flash_preflight_exhausts_two_fresh_attempts_and_still_updates_successful_peers() {
-    for dropped in [vec![4], vec![0, 1, 2, 3, 4, 5]] {
+fn flash_preflight_bounds_both_silent_and_incomplete_queries_and_updates_peers() {
+    for silent in [false, true] {
         let cancel = AtomicBool::new(false);
         let mut io = Emulator::new(&[0, 1, 2]);
         io.query_write_ms = 7;
         io.query_read_ms = Some(73);
-        io.dropped_query_fragments.insert((0, 1), dropped.clone());
-        io.dropped_query_fragments.insert((0, 2), dropped);
+        if silent {
+            io.silent_query = Some(0);
+        } else {
+            io.dropped_query_fragments.insert((0, 1), vec![4]);
+            io.dropped_query_fragments.insert((0, 2), vec![4]);
+        }
         let mut session = Session::new(io, &cancel);
         let outcomes = flash_with(
             &mut session,
@@ -2531,41 +2547,33 @@ fn flash_preflight_exhausts_two_fresh_attempts_and_still_updates_successful_peer
         );
         assert_eq!(outcomes[1].outcome, UpdateOutcome::Completed);
         assert_eq!(outcomes[2].outcome, UpdateOutcome::Completed);
-        assert_eq!(
-            session
-                .io
-                .query_writes
-                .iter()
-                .map(|(id, _)| *id)
-                .collect::<Vec<_>>(),
-            [RECEIVER_ID, 0, 0, 1, 2]
-        );
-        assert_eq!(
-            session.io.query_writes[2].1 - session.io.query_writes[1].1,
-            Duration::from_millis(3507)
-        );
-        assert_eq!(
-            session.io.query_writes[3].1 - session.io.query_writes[2].1,
-            Duration::from_millis(3007)
-        );
+        let requests = if silent { 7 } else { 2 };
+        let queries = &session.io.query_writes;
+        assert_eq!(queries.len(), requests + 3);
+        assert_eq!(queries[0].0, RECEIVER_ID);
+        assert!(queries[1..=requests].iter().all(|(id, _)| *id == 0));
+        assert_eq!(queries[requests + 1].0, 1);
+        assert_eq!(queries[requests + 2].0, 2);
+        let first = queries[1].1;
+        let peer = queries[requests + 1].1;
+        if silent {
+            assert_eq!(peer - first, Duration::from_millis(10007));
+        } else {
+            let retry = queries[2].1;
+            assert_eq!(retry - first, Duration::from_millis(3580));
+            assert_eq!(peer - retry, Duration::from_millis(3007));
+        }
         let first_begin = session
             .io
             .writes
             .iter()
             .position(|r| r[0] == BEGIN)
             .unwrap();
-        assert_eq!(
+        assert!(
             session.io.writes[..first_begin]
                 .iter()
                 .map(|r| (r[0], r[1]))
-                .collect::<Vec<_>>(),
-            [
-                (QUERY, RECEIVER_ID),
-                (QUERY, 0),
-                (QUERY, 0),
-                (QUERY, 1),
-                (QUERY, 2),
-            ]
+                .eq(queries.iter().map(|(id, _)| (QUERY, *id)))
         );
         assert_eq!(
             session
@@ -2605,10 +2613,10 @@ fn flash_preflight_never_combines_complementary_partial_attempts() {
         [
             (RECEIVER_ID, Duration::from_millis(100)),
             (0, Duration::from_millis(300)),
-            (0, Duration::from_millis(3800)),
+            (0, Duration::from_millis(3900)),
         ]
     );
-    assert_eq!(session.io.time, Duration::from_millis(6800));
+    assert_eq!(session.io.time, Duration::from_millis(6900));
     assert!(session.io.begin_writes.is_empty());
     assert!(session.io.abort_writes.is_empty());
 }
@@ -2617,8 +2625,8 @@ fn flash_preflight_never_combines_complementary_partial_attempts() {
 fn flash_preflight_discards_late_complete_reply_during_retry_drain() {
     let cancel = AtomicBool::new(false);
     let mut io = Emulator::new(&[0]);
-    io.delayed_query_replies
-        .insert((0, 1), Duration::from_millis(3200));
+    io.dropped_query_fragments.insert((0, 1), vec![4]);
+    io.delayed_records = Some((Duration::from_millis(3600), info_records(0, &info())));
     io.dropped_query_fragments.insert((0, 2), vec![4]);
     let mut session = Session::new(io, &cancel);
     let outcomes = flash_with(
@@ -2638,10 +2646,10 @@ fn flash_preflight_discards_late_complete_reply_during_retry_drain() {
         [
             (RECEIVER_ID, Duration::from_millis(100)),
             (0, Duration::from_millis(300)),
-            (0, Duration::from_millis(3800)),
+            (0, Duration::from_millis(3900)),
         ]
     );
-    assert_eq!(session.io.time, Duration::from_millis(6800));
+    assert_eq!(session.io.time, Duration::from_millis(6900));
     assert!(session.io.begin_writes.is_empty());
     assert!(session.io.abort_writes.is_empty());
 }
@@ -2651,7 +2659,7 @@ fn flash_preflight_cancellation_during_retry_drain_prevents_second_query() {
     let cancel = Arc::new(AtomicBool::new(false));
     let mut io = Emulator::new(&[0]);
     io.dropped_query_fragments.insert((0, 1), vec![4]);
-    io.cancel_on_read_at = Some((Duration::from_millis(3400), cancel.clone()));
+    io.cancel_on_read_at = Some((Duration::from_millis(3600), cancel.clone()));
     let mut session = Session::new(io, &cancel);
     let outcomes = flash_with(
         &mut session,
@@ -2662,7 +2670,7 @@ fn flash_preflight_cancellation_during_retry_drain_prevents_second_query() {
     )
     .unwrap();
     assert!(failure(&outcomes[0].outcome).contains("cancelled"));
-    assert_eq!(session.io.time, Duration::from_millis(3400));
+    assert_eq!(session.io.time, Duration::from_millis(3600));
     assert_eq!(
         session.io.query_writes,
         [
@@ -2683,7 +2691,7 @@ fn flash_preflight_reassignment_during_retry_drain_invalidates_prepared_peers() 
         io.dropped_query_fragments.insert((1, 1), vec![4]);
         io.reassign_on_query = Some(changed_slot);
         io.reassign_after_queries = 3;
-        io.reassign_not_before = Duration::from_millis(3600);
+        io.reassign_not_before = Duration::from_millis(3700);
         let mut session = Session::new(io, &cancel);
         let outcomes = flash_with(
             &mut session,
@@ -2708,7 +2716,7 @@ fn flash_preflight_reassignment_during_retry_drain_invalidates_prepared_peers() 
                 (1, Duration::from_millis(500)),
             ]
         );
-        assert_eq!(session.io.time, Duration::from_millis(3700));
+        assert_eq!(session.io.time, Duration::from_millis(3800));
         assert!(session.io.begin_writes.is_empty());
         assert!(session.io.abort_writes.is_empty());
         assert_eq!(session.io.reconnects, 0);
@@ -2779,7 +2787,7 @@ fn flash_preflight_keeps_hard_query_errors_terminal_on_either_attempt() {
                 }
                 Fault::ReadFailure => {
                     io.query_read_error_at =
-                        Some(Duration::from_millis(if attempt == 1 { 400 } else { 3900 }));
+                        Some(Duration::from_millis(if attempt == 1 { 400 } else { 4000 }));
                     "HID read: injected query failure"
                 }
             };
@@ -2842,7 +2850,7 @@ fn page_query_does_not_retry_a_recoverable_partial_response() {
         session.io.query_writes,
         [
             (0, Duration::from_millis(100)),
-            (1, Duration::from_millis(3100)),
+            (1, Duration::from_millis(3200)),
         ]
     );
 }
@@ -2877,7 +2885,7 @@ fn late_fresh_address_or_changed_full_metadata_never_admits_begin() {
     for late_address in [true, false] {
         let mut io = Emulator::new(&[0]);
         if late_address {
-            io.address_after = Some((0, Duration::from_millis(3400)));
+            io.address_after = Some((0, Duration::from_millis(3500)));
         } else {
             io.firmware.get_mut(&0).unwrap().firmware_size += 1;
         }
@@ -2935,7 +2943,7 @@ fn flash_session_identity_survives_full_fifo_registration_starvation() {
                 .iter()
                 .filter(|(id, _)| *id != RECEIVER_ID)
                 .collect();
-            assert_eq!(queries[1].1 - queries[0].1, Duration::from_secs(3));
+            assert_eq!(queries[1].1 - queries[0].1, Duration::from_millis(3100));
         }
     }
 }
@@ -3018,7 +3026,7 @@ fn flash_abandoned_batch_releases_sticky_reassignment_before_next_batch() {
 fn flash_never_started_batch_releases_pins_before_next_batch() {
     let cancel = AtomicBool::new(false);
     let mut io = Emulator::new(&[0, 1, 2]);
-    io.silent_query = Some(0);
+    io.incomplete_info = Some((0, 4));
     io.corrupt_query = Some(1);
     io.reassign_on_query = Some(0);
     io.reassign_after_queries = 4;
@@ -3528,25 +3536,111 @@ fn cancellation_while_discovery_waits_for_abort_never_sends_tracker_query() {
 }
 
 #[test]
-fn full_info_and_trailer_received_in_third_second_complete_without_fixed_wait() {
+fn tracker_query_polls_until_the_first_fragment_even_at_the_end_of_its_budget() {
     let cancel = AtomicBool::new(false);
     let mut io = Emulator::new(&[0]);
-    io.delayed_info = Some((0, Duration::from_millis(2400)));
+    io.delayed_query_replies
+        .insert((0, 1), Duration::from_millis(9950));
+    for attempt in 2..=7 {
+        io.query_replies.insert((0, attempt), Vec::new());
+    }
+    let mut invalid_index = info_records(0, &info())[0];
+    invalid_index[2] = 6;
+    io.query_replies.insert(
+        (0, 2),
+        vec![
+            status(0, 0, 0, 0),
+            info_records(1, &info())[0],
+            invalid_index,
+            info_records(0, &info())[5],
+        ],
+    );
     let mut session = Session::new(io, &cancel);
     let result = query_with(&mut session, &endpoint(), &links(&[0]), false, &mut |_| {}).unwrap();
     assert!(result.failures.is_empty());
     assert_eq!(result.trackers[0].info, info());
-    let elapsed = session.io.time - session.io.query_writes[0].1;
-    assert!(elapsed >= Duration::from_millis(2400));
-    assert!(elapsed < Duration::from_secs(3));
-    assert_eq!(session.io.query_writes.len(), 1);
+    assert!(
+        session
+            .io
+            .query_writes
+            .iter()
+            .copied()
+            .eq((0..7).map(|retry| (0, Duration::from_millis(100 + 1500 * retry))))
+    );
+    // It takes two reads to collect the late reply. The second must still be
+    // allowed even though the first-fragment wait has already ended.
+    assert_eq!(session.io.time, Duration::from_millis(10200));
+}
+
+#[test]
+fn first_body_fragment_stops_polling_and_later_fragments_do_not_extend_collection() {
+    let cancel = AtomicBool::new(false);
+    let mut io = Emulator::new(&[0]);
+    let records = info_records(0, &info());
+    io.query_replies.insert((0, 1), vec![records[2]]);
+    io.delayed_records = Some((Duration::from_millis(2500), vec![records[0]]));
+    let mut session = Session::new(io, &cancel);
+    let result = query_with(&mut session, &endpoint(), &links(&[0]), false, &mut |_| {}).unwrap();
+    assert!(result.trackers.is_empty());
+    assert!(result.failures[0].1.contains("did not return complete"));
+    assert_eq!(session.io.query_writes, [(0, Duration::from_millis(100))]);
+    assert_eq!(session.io.time, Duration::from_millis(3200));
+}
+
+#[test]
+fn tracker_query_does_not_join_payload_and_crc_across_relay_boundaries() {
+    let cancel = AtomicBool::new(false);
+    for boundary in [0, 5] {
+        let mut io = Emulator::new(&[0]);
+        let records = info_records(0, &info());
+        let mut partials = records[..4].to_vec();
+        partials.extend([records[boundary], records[4], records[5]]);
+        io.query_replies.insert((0, 1), partials);
+        let mut session = Session::new(io, &cancel);
+        let result =
+            query_with(&mut session, &endpoint(), &links(&[0]), false, &mut |_| {}).unwrap();
+        assert!(result.trackers.is_empty(), "boundary chunk {boundary}");
+        assert!(result.failures[0].1.contains("did not return complete"));
+        assert_eq!(session.io.query_writes, [(0, Duration::from_millis(100))]);
+    }
+}
+
+#[test]
+fn nonempty_tracker_trailer_does_not_end_collection() {
+    let cancel = AtomicBool::new(false);
+    let mut io = Emulator::new(&[0, 1]);
+    let mut records = info_records(0, &info());
+    records[5][3] = 1;
+    io.query_replies.insert((0, 1), records);
+    let mut session = Session::new(io, &cancel);
+    let result = query_with(
+        &mut session,
+        &endpoint(),
+        &links(&[0, 1]),
+        false,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(result.failures.is_empty());
+    assert_eq!(result.trackers.len(), 2);
+    assert_eq!(
+        session.io.query_writes,
+        [
+            (0, Duration::from_millis(100)),
+            (1, Duration::from_millis(3200)),
+        ]
+    );
 }
 
 #[test]
 fn timed_out_incomplete_info_is_not_rescued_by_later_target_or_reused_for_flash() {
     let cancel = AtomicBool::new(false);
     let mut io = Emulator::new(&[0, 1]);
-    io.delayed_info = Some((0, Duration::from_millis(3200)));
+    io.delayed_query_replies
+        .insert((0, 1), Duration::from_millis(10100));
+    for attempt in 2..=7 {
+        io.query_replies.insert((0, attempt), Vec::new());
+    }
     let mut session = Session::new(io, &cancel);
     let result = query_with(
         &mut session,

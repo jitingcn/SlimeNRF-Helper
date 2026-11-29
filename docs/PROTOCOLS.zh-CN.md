@@ -52,16 +52,16 @@ OpenDFU 根据原生 USB 接口描述识别引导程序，仅在该描述缺失�
 
 协议基线：[Web OTA 51bf6e01](https://github.com/jitingcn/slimenrf-ota-web/tree/51bf6e01d550ceb537bcee0f1111780c100f5bd1)、[Tracker 5daf6f39](https://github.com/jitingcn/SlimeVR-Tracker-nRF/tree/5daf6f39ca6f53f19c9abd7455d3db2d774cc040)、[Receiver 9ee5e788](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/tree/9ee5e788346018a0b390bdacec372cc6f7ea7000)。此 Tracker 是早期协议参考，不是回放参数基线。
 
-- Web 实际使用 [app.js 串行队列](https://github.com/jitingcn/slimenrf-ota-web/blob/51bf6e01d550ceb537bcee0f1111780c100f5bd1/js/app.js#L617-L638)逐次调用 queryInfo，不是未调用的 batch helper。每接收器单在途请求，逐目标从写入完成独立计时 3 秒，初始稳定等待每会话一次，无自动重试或逐目标固定间隔。
-- 前五块足够校验载荷，但第六空尾块才是正常中继边界；CRC 成功或错误都先等尾块。缺尾只等原截止，保留有效且身份匹配的元数据再推进，不延长或重发。
+- Web OTA 基线的[页面队列](https://github.com/jitingcn/slimenrf-ota-web/blob/51bf6e01d550ceb537bcee0f1111780c100f5bd1/js/app.js#L617-L638)串行调用 [`queryInfo`](https://github.com/jitingcn/slimenrf-ota-web/blob/51bf6e01d550ceb537bcee0f1111780c100f5bd1/js/ota.js#L150-L164)。每次默认等 5 秒；没有结果时，间隔 500 毫秒再查一次。
+- Helper 在同一接收器上也逐台查询。前五片足以校验载荷，第六片是空尾片，标志着这次转发结束。CRC 通过或失败都等到尾片或收集期限再查下一台。仅缺尾片时，保留已完整校验且身份匹配的元数据。
 - [接收器共享回复缓冲](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/blob/9ee5e788346018a0b390bdacec372cc6f7ea7000/src/esb_ota.c#L121-L161)与缺少事务 token 意味着迟到 RF 回复仍可能重叠后续请求。串行降低风险，但不能消除风险。助手的重试排空也无法绝对区分排空结束后才到达的旧回复。缺失回复、CRC 失败和身份不匹配均如实报告。
 - 页面缓存绑定接收器路径与 serial、slot/RF 地址，成功时间按单调时钟计 30 秒；不作为执行授权。刷写在独占会话重新读取地址与完整 FW_INFO，任何已观察到的地址变化，包括 A→B→A，均拒绝旧绑定。缺当前会话身份证据仍拒绝。
-- 助手的普通页面与发现查询仍只尝试一次，每个接收器只有一个在途查询。每次实际查询均从写入完成后独立计时，响应收集预算为 3 秒。
-- 执行前检查只在 `FW_INFO` 仍不完整时允许额外尝试一次。追踪器查询要求当前会话已正向确认匹配的 RF 身份。接收器本地查询使用已准入的接收器会话，同样允许这次重试，不要求追踪器 RF 证据。
-- 额外尝试前，助手在保留身份检查的同时进行可取消的 500 ms 接收排空，丢弃迟到信息，再创建全新的分块组装器。CRC 失败、载荷格式错误、缺少追踪器 RF 证据、身份不匹配或槽位重分配、完整元数据变化、传输失败及取消均不触发重试。载荷完整有效而仅缺空尾块时，仍按上文保留原截止时间与元数据处理方式。
+- 支持中继的[接收器](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/blob/4cf7079d8c96d2085a2706a1203d409fdf824133/src/esb_ota.c#L623-L635)若为 `QUERY_INFO` 切回直连，从安排切换到新布局生效[至少需要 3.15 秒](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/blob/4cf7079d8c96d2085a2706a1203d409fdf824133/src/connection/relay_protocol.h#L43-L47)。[追踪器](https://github.com/jitingcn/SlimeVR-Tracker-nRF/blob/8747bcf56ad599343b00a79f9ec680d33a497b59/src/system/esb_ota.c#L845-L855)要等到 TDMA profile 0 才发固件信息。页面发现和执行前检查时，助手逐台查询追踪器，每台最多等 10 秒接收该追踪器的首个 FW_INFO 分片；[参考客户端](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/blob/4cf7079d8c96d2085a2706a1203d409fdf824133/scripts/esb_ota.py#L690-L715)的上限为 26 秒。助手在收到首片前每隔 1.5 秒补发查询，收到后立即停止补发，另计 3 秒收齐回复。重复片和无关流量不延长收集时间。
+- 追踪器始终没有应答时，不再开启第二轮首片等待。执行前检查中，若已收到部分回复且 RF 身份匹配，可再作一次短查询：先排空 500 毫秒的迟到记录，再用新的组装器收集，期间仍检查取消和身份变化。CRC、格式、身份或传输错误不触发重试。接收器自身的 `0xFE` 查询走 USB：页面发现等 3 秒；执行前检查未收齐时可再查一次。
 - 同接收器所有追踪器镜像组在第一次 BEGIN 前完成新鲜检查，跨批次保护尚未执行目标，接收器自更新最后重新校验；不在前批激活恢复窗口插入后组查询。
 - nRF52840 追踪器每批最多两个，其他追踪器逐个更新。同一接收器的相邻追踪器批次至少间隔两秒，包括不同镜像组之间。该间隔与 ABORT 保护期重叠，不延迟接收器自更新。
-- 追踪器 DATA 共用接收器的环形缓冲区，每个 BEGIN 都要有明确结果才可发送数据。某目标被明确拒绝时，已就绪的同批目标可以继续；某目标未明确应答时则不可以。追踪器 BEGIN 的 `F4` 状态码为 `0x10` 且字节 11 为 `1`，表示接收器要求恢复稳定的无线直连。单凭 `0x10` 无法判断原因。
+- 发送固件数据前，助手可向尚未确认的追踪器每隔 3 秒补发相同的 BEGIN，最多两次，最后一次发出后最多再等 15 秒。[接收器](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/blob/4cf7079d8c96d2085a2706a1203d409fdf824133/src/esb_ota.c#L503-L550)不会因重复 BEGIN 而重置已受理目标的计时。[接收器等待确认满 15 秒](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/blob/4cf7079d8c96d2085a2706a1203d409fdf824133/src/esb_ota.c#L446-L489)和追踪器拒绝都可能产生 `F4` 状态 `0x10`、详情 `0`。这已经是错误回复，不按无应答重试，也不向该批发送数据。追踪器 BEGIN 的详情 `1` 明确要求恢复稳定直连；这种明确拒绝不妨碍同批已就绪目标继续。补发后始终未确认也会阻止本批及同接收器后续追踪器批次。接收器自身通过 USB 只发送一次 BEGIN。
+- 使用 [RAM 更新引擎的追踪器](https://github.com/jitingcn/SlimeVR-Tracker-nRF/blob/8747bcf56ad599343b00a79f9ec680d33a497b59/src/system/ota_ram_engine.inc#L201-L212)在 10 秒内收不到 DATA 就可能重启。整批等待达到 10 秒时，仅凭先前的 READY 不能开始发送共享数据。最后一个目标有结论时或之后，每个仍要更新的追踪器都须在原有期限内报告计数为零的 READY 或 RECEIVING。助手不会向已就绪的目标重发 BEGIN。
 - 只有实际尝试过 BEGIN HID 写入的目标才有资格接收 ABORT，即使写入报错也一样。写入前取消或身份校验未通过的目标不在此列。收到有效完整的 COMPLETE 后，不再发送 ABORT。清理时，每个未完成的追踪器最多尝试一次定向 ABORT，不广播。如果会话已观察到槽位的 RF 地址变化（包括 A→B→A），助手报告 `ABORT skipped`，并继续清理其他符合条件、身份未变化的追踪器。
 - 只有实际尝试写入追踪器 ABORT 才会为该接收器的精确接口身份启动 10 秒准入保护，即使写入报错也一样。后续无线查询与 BEGIN 等待保护期结束，等待可取消；接收器本地查询不受影响。保护期后启动的是新批次，不是重试失败的传输。
 - [接收器固件修复 #16](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/pull/16) 通过追踪器 PING 回报识别残留的抑制状态，在中继空闲、ABORT 保留状态到期且命令槽可用时重发 UNSUPPRESS。HID 协议和 ABORT 保留行为不变。助手避免不必要的 ABORT 写入，但不会清除旧版接收器固件中的残留抑制状态。

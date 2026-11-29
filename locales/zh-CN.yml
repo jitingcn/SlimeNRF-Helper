@@ -1104,9 +1104,10 @@ firmware:
     ota:
       abort_failed: "中止无线更新失败：%{error}"
       begin_unconfirmed: "未能确认此追踪器已开始更新，未发送固件数据。请检查无线连接后重试。"
+      begin_unconfirmed_status: "未能确认此追踪器已开始更新（BEGIN，状态 0x10，详情码 0）。原因不明，未发送固件数据。"
       batch_stopped: "未发送本批次的固件数据：未能确认追踪器（ID：%{slots}）已开始更新。"
       batch_skipped: "先前批次的追踪器（ID：%{slots}）未确认开始更新，已跳过此追踪器，未向它发送固件数据。"
-      direct_link_required: "无线更新需要追踪器与 USB 接收器保持稳定的无线直连，不能经由中继。将追踪器移近接收器，等直连稳定后重试。"
+      direct_link_required: "无线更新需要追踪器与 USB 接收器保持稳定的无线直连，不能经由中继（BEGIN，状态 0x10，详情码 1）。将追踪器移近接收器，等直连稳定后重试。"
       operation_refused: "固件在%{phase}时拒绝了请求（状态 0x10，详情码 %{detail}）。"
       phase:
         begin: "启动更新"

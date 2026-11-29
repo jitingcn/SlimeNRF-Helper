@@ -1104,9 +1104,10 @@ firmware:
     ota:
       abort_failed: "OTA abort failed: %{error}"
       begin_unconfirmed: "Could not confirm that this tracker started the update. No firmware data was sent. Check its wireless connection, then retry."
+      begin_unconfirmed_status: "Could not confirm that this tracker started the update (BEGIN, status 0x10, detail 0). The cause is unknown. No firmware data was sent."
       batch_stopped: "No firmware data was sent in this batch: update start was not confirmed for tracker IDs %{slots}."
       batch_skipped: "This update did not start because tracker IDs %{slots} in an earlier batch did not confirm update start. No firmware data was sent to this tracker."
-      direct_link_required: "The update needs a stable wireless link directly to the USB receiver, not through a relay. Move the tracker closer and retry once it connects directly."
+      direct_link_required: "The update needs a stable wireless link directly to the USB receiver, not through a relay (BEGIN, status 0x10, detail 1). Move the tracker closer and retry once it connects directly."
       operation_refused: "Firmware refused the request while %{phase} (status 0x10, detail %{detail})."
       phase:
         begin: "starting the update"

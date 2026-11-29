@@ -110,6 +110,12 @@ pub(super) fn ota_failure_text(kind: OtaFailureKind, locale: &str) -> Cow<'stati
         OtaFailureKind::TrackerBeginNeedsDirectLink => {
             rust_i18n::t!("firmware.result.ota.direct_link_required", locale = locale)
         }
+        OtaFailureKind::TrackerBeginUnconfirmedStatus => {
+            rust_i18n::t!(
+                "firmware.result.ota.begin_unconfirmed_status",
+                locale = locale
+            )
+        }
         OtaFailureKind::OperationRefused { phase, detail } => {
             let key = match phase {
                 OtaStatusPhase::Begin => "firmware.result.ota.phase.begin",

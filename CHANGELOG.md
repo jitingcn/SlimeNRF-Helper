@@ -9,6 +9,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Fixed
+
+- Wireless firmware-info queries give each tracker up to 10 seconds to start replying, allowing time to switch back from relay mode. Helper resends only until the reply starts; the receiver's own USB timeout is unchanged.
+- An unanswered tracker start request is retried up to twice. A late admission gets a full confirmation window. An ambiguous start error is no longer reported as a definite firmware refusal, and no firmware data is sent to a batch whose admission is uncertain.
+
 ## [0.7.1] - 2026-11-28
 
 ### Added

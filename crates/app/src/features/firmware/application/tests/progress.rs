@@ -119,12 +119,22 @@ fn live_terminal_groups_use_receiver_identity_and_preserve_failure_tooltips() {
 }
 
 #[test]
-fn ota_failure_diagnoses_distinguish_refusal_and_missing_begin_in_both_locales() {
+fn ota_failure_diagnoses_distinguish_begin_status_and_generic_refusal_in_both_locales() {
     use crate::application::flash::progress::ota_failure_text;
     use crate::update::{OtaFailureKind as Kind, OtaStatusPhase as Phase};
 
     let slots = (1 << 2) | (1 << 13);
     for (kind, en, zh) in [
+        (
+            Kind::TrackerBeginUnconfirmedStatus,
+            ["BEGIN, status 0x10, detail 0", "The cause is unknown"],
+            ["BEGIN，状态 0x10，详情码 0", "原因不明"],
+        ),
+        (
+            Kind::TrackerBeginNeedsDirectLink,
+            ["BEGIN, status 0x10, detail 1", "not through a relay"],
+            ["BEGIN，状态 0x10，详情码 1", "不能经由中继"],
+        ),
         (
             Kind::OperationRefused {
                 phase: Phase::Begin,
@@ -132,6 +142,22 @@ fn ota_failure_diagnoses_distinguish_refusal_and_missing_begin_in_both_locales()
             },
             ["starting the update", "status 0x10, detail 0"],
             ["启动更新时拒绝了请求", "状态 0x10，详情码 0"],
+        ),
+        (
+            Kind::OperationRefused {
+                phase: Phase::Begin,
+                detail: 3,
+            },
+            ["starting the update", "status 0x10, detail 3"],
+            ["启动更新时拒绝了请求", "状态 0x10，详情码 3"],
+        ),
+        (
+            Kind::OperationRefused {
+                phase: Phase::Transfer,
+                detail: 0,
+            },
+            ["transferring firmware", "status 0x10, detail 0"],
+            ["传输固件时拒绝了请求", "状态 0x10，详情码 0"],
         ),
         (
             Kind::OperationRefused {
@@ -1235,7 +1261,7 @@ fn synthetic_uf2_progress_cancellation_and_results_survive_locales_and_resize(
 #[gpui_kit::test]
 fn ota_failure_guidance_is_visible_live_and_after_join(cx: &mut TestAppContext) {
     use crate::application::flash::OtaPresentation;
-    use crate::update::{OtaFailure, OtaFailureKind, OtaPhase, OtaProgressError};
+    use crate::update::{OtaFailureKind, OtaPhase, OtaProgressError};
 
     let runtime = AppRuntime::new().expect("create isolated I/O runtime");
     let private_preferences = tempfile::tempdir().expect("create isolated preference directory");
@@ -1245,15 +1271,28 @@ fn ota_failure_guidance_is_visible_live_and_after_join(cx: &mut TestAppContext) 
         &runtime,
         private_preferences.path().join("preferences.json"),
     );
-    let device = target("a", 0, "board");
-    let identity = ResultTarget::ota(&device);
-    let failure = OtaFailure::from(OtaFailureKind::TrackerBeginNeedsDirectLink);
-    let mut row = ota_progress(&device);
-    row.phase = OtaPhase::Failed;
-    row.error = Some(OtaProgressError::Failure(failure.clone()));
+    let failures = [
+        (
+            target("a", 0, "board"),
+            OtaFailureKind::TrackerBeginNeedsDirectLink,
+        ),
+        (
+            target("a", 1, "board"),
+            OtaFailureKind::TrackerBeginUnconfirmedStatus,
+        ),
+    ];
+    let operation_targets = failures
+        .iter()
+        .map(|(device, _)| ResultTarget::ota(device))
+        .collect();
     let mut progress = Progress::stage("");
     progress.total = 1;
-    progress.ota.push(row);
+    for (device, kind) in &failures {
+        let mut row = ota_progress(device);
+        row.phase = OtaPhase::Failed;
+        row.error = Some(OtaProgressError::Failure((*kind).into()));
+        progress.ota.push(row);
+    }
     let (published, observe) = mpsc::channel();
     let (release, wait) = mpsc::channel();
     let job = Job::start(move |_, emit| {
@@ -1261,10 +1300,17 @@ fn ota_failure_guidance_is_visible_live_and_after_join(cx: &mut TestAppContext) 
         published.send(()).map_err(|error| error.to_string())?;
         wait.recv_timeout(Duration::from_secs(5))
             .map_err(|error| error.to_string())?;
-        Ok(Payload::Update(UpdateCompletion::Results(vec![(
-            ResultIdentity::Esb(device),
-            UpdateOutcome::OtaFailed(failure),
-        )])))
+        Ok(Payload::Update(UpdateCompletion::Results(
+            failures
+                .into_iter()
+                .map(|(device, kind)| {
+                    (
+                        ResultIdentity::Esb(device),
+                        UpdateOutcome::OtaFailed(kind.into()),
+                    )
+                })
+                .collect(),
+        )))
     })
     .expect("start the held OTA result worker");
     observe
@@ -1277,7 +1323,7 @@ fn ota_failure_guidance_is_visible_live_and_after_join(cx: &mut TestAppContext) 
             activity_origin: Mode::Esb,
             operation_origin: Mode::Esb,
             activity_kind: ActivityKind::Operation,
-            operation_targets: vec![identity],
+            operation_targets,
             ota_presentation: OtaPresentation::Running,
             job: Some(job),
             ..FlashState::default()
@@ -1286,38 +1332,53 @@ fn ota_failure_guidance_is_visible_live_and_after_join(cx: &mut TestAppContext) 
         cx.notify();
     });
 
-    let check_guidance = |cx: &mut TestAppContext, id: &'static str| {
-        for (locale, requirement, recovery) in [
+    let check_guidance = |cx: &mut TestAppContext, ids: [&'static str; 2]| {
+        for (locale, direct, unknown) in [
             (
                 "en",
-                "wireless link directly to the USB receiver, not through a relay",
-                "Move the tracker closer and retry once it connects directly",
+                [
+                    "wireless link directly to the USB receiver, not through a relay",
+                    "BEGIN, status 0x10, detail 1",
+                    "Move the tracker closer and retry once it connects directly",
+                ],
+                [
+                    "BEGIN, status 0x10, detail 0",
+                    "The cause is unknown",
+                    "No firmware data was sent",
+                ],
             ),
             (
                 "zh-CN",
-                "与 USB 接收器保持稳定的无线直连，不能经由中继",
-                "将追踪器移近接收器，等直连稳定后重试",
+                [
+                    "与 USB 接收器保持稳定的无线直连，不能经由中继",
+                    "BEGIN，状态 0x10，详情码 1",
+                    "将追踪器移近接收器，等直连稳定后重试",
+                ],
+                ["BEGIN，状态 0x10，详情码 0", "原因不明", "未发送固件数据"],
             ),
         ] {
             rust_i18n::set_locale(locale);
             settle_progress(cx, &fixture);
             cx.update_window(fixture.window, |_, window, _| {
-                let tracker = window.find(id);
-                let label = tracker.label().expect("localized guidance label");
-                assert!(label.contains(requirement), "{id} ({locale}): {label}");
-                assert!(label.contains(recovery), "{id} ({locale}): {label}");
-                assert!(tracker.visible());
-                assert_horizontal_containment(
-                    window,
-                    window.find("progress-fixture-viewport").bounds(),
-                    tracker.bounds(),
-                    id,
-                );
+                for (id, expected) in ids.into_iter().zip([direct, unknown]) {
+                    let tracker = window.find(id);
+                    let label = tracker.label().expect("localized guidance label");
+                    for part in expected {
+                        assert!(label.contains(part), "{id} ({locale}): {label}");
+                    }
+                    assert!(tracker.visible());
+                    assert_horizontal_containment(
+                        window,
+                        window.find("progress-fixture-viewport").bounds(),
+                        tracker.bounds(),
+                        id,
+                    );
+                }
             })
             .expect("inspect OTA guidance in the offline firmware window");
         }
     };
-    check_guidance(cx, "ota-live-result-a-0");
+    check_guidance(cx, ["ota-live-result-a-0", "ota-live-result-a-1"]);
     release.send(()).expect("release the synthetic worker");
     fixture.workbench.update(cx, |this, cx| {
         crate::sessions::test_support::until(|| {
@@ -1328,7 +1389,7 @@ fn ota_failure_guidance_is_visible_live_and_after_join(cx: &mut TestAppContext) 
         assert!(this.flash.shows_results(Mode::Esb));
         cx.notify();
     });
-    check_guidance(cx, "ota-failure-a-a:0");
+    check_guidance(cx, ["ota-failure-a-a:0", "ota-failure-a-a:1"]);
 }
 
 #[gpui_kit::test]

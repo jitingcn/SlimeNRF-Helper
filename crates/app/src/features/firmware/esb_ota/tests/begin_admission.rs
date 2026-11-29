@@ -6,13 +6,19 @@ use super::{
 use crate::update::{
     OtaFailure, OtaFailureKind, OtaPhase, OtaProgressError, OtaStatusPhase, UpdateOutcome,
 };
-use std::{sync::atomic::AtomicBool, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 struct BeginFixture {
     io: Emulator,
     slot: u8,
+    before_admission: VecDeque<Option<[u8; 16]>>,
     replacement: Option<[u8; 16]>,
     muted_until: Option<Duration>,
+    peer_stops_reporting: Option<(u8, Duration)>,
     delayed: Option<(Duration, Vec<[u8; 16]>)>,
     lose_abort: bool,
 }
@@ -22,8 +28,10 @@ impl BeginFixture {
         Self {
             io: Emulator::new(ids),
             slot,
+            before_admission: VecDeque::new(),
             replacement: None,
             muted_until: None,
+            peer_stops_reporting: None,
             delayed: None,
             lose_abort: false,
         }
@@ -39,8 +47,20 @@ impl Transport for BeginFixture {
             // the unconfirmed slot remains a member of the shared DATA ring.
             return Err("HID write: ABORT did not reach the receiver".into());
         }
+        let begin = report[..2] == [BEGIN, self.slot];
+        if begin {
+            let deferred = self.before_admission.pop_front();
+            if deferred.is_some() || self.io.staging.contains_key(&self.slot) {
+                // Pinned relay: BUSY leaves the slot unadmitted and an
+                // identical duplicate cannot reset an admitted slot.
+                self.io.writes.push(*report);
+                self.io.begin_writes.push((self.slot, self.io.time));
+                self.io.incoming.extend(deferred.flatten());
+                return Ok(());
+            }
+        }
         self.io.write(report)?;
-        if report[..2] == [BEGIN, self.slot] {
+        if begin {
             if let Some(status) = self.replacement {
                 *self.io.incoming.back_mut().unwrap() = status;
             }
@@ -55,11 +75,17 @@ impl Transport for BeginFixture {
 
     fn read(&mut self, frame: &mut [u8; 64], timeout_ms: i32) -> Result<usize, String> {
         let length = self.io.read(frame, timeout_ms)?;
-        if self.muted_until.is_some_and(|at| self.io.time < at) {
-            for record in frame[..length].as_chunks_mut::<16>().0 {
-                if record[..2] == [STATUS, self.slot] && matches!(record[2], 1 | 2) {
-                    *record = [0; 16];
-                }
+        for record in frame[..length].as_chunks_mut::<16>().0 {
+            if record[0] != STATUS || !matches!(record[2], 1 | 2) {
+                continue;
+            }
+            let muted =
+                record[1] == self.slot && self.muted_until.is_some_and(|at| self.io.time < at);
+            let peer_offline = self.peer_stops_reporting.is_some_and(|(id, delay)| {
+                record[1] == id && self.io.time >= self.io.begin_writes[0].1 + delay
+            });
+            if muted || peer_offline {
+                *record = [0; 16];
             }
         }
         Ok(length)
@@ -141,6 +167,14 @@ fn missing_begin_blocks_shared_data_in_this_batch_and_later_images_even_if_abort
         OtaFailureKind::BeginBatchSkipped { slots: 0b10 }
     ));
     let io = &session.io.io;
+    assert_eq!(
+        io.begin_writes
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|&id| id != RECEIVER_ID)
+            .collect::<Vec<_>>(),
+        [0, 1, 1, 1]
+    );
     assert!(!io.writes.iter().any(|r| r[0] == BEGIN && r[1] == 2));
     assert!(
         !io.writes
@@ -167,63 +201,46 @@ fn missing_begin_blocks_shared_data_in_this_batch_and_later_images_even_if_abort
 #[test]
 fn direct_begin_refusal_allows_the_ready_peer_without_aborting_the_refused_slot() {
     let cancel = AtomicBool::new(false);
-    for detail in [1, 0] {
-        let mut io = BeginFixture::new(&[0, 1], 1);
-        io.io.ready_failure = Some(1);
-        io.replacement = Some(begin_status(1, 0x10, detail));
-        let mut session = Session::new(io, &cancel);
-        let previous_admission = session.next_begin_at;
-        let mut live_refusal = None;
-        let outcomes = flash_with(
-            &mut session,
-            &[target(0), target(1)],
-            &image(2),
-            "test/nrf52840",
-            &mut |progress| {
-                if progress.completed == 0
-                    && let Some(row) = progress
-                        .ota
-                        .into_iter()
-                        .find(|row| row.id == 1 && row.phase == OtaPhase::Failed)
-                {
-                    live_refusal = row.error;
-                }
-            },
-        )
-        .unwrap();
-        assert!(matches!(outcomes[0].outcome, UpdateOutcome::Completed));
-        let refusal = ota_failure(&outcomes[1].outcome);
-        assert_eq!(
-            live_refusal,
-            Some(OtaProgressError::Failure(refusal.clone()))
-        );
-        if detail == 1 {
-            assert_eq!(refusal.kind, OtaFailureKind::TrackerBeginNeedsDirectLink);
-            assert!(session.io.io.abort_writes.is_empty());
-            assert_eq!(session.next_begin_at, previous_admission);
-        } else {
-            assert_eq!(
-                refusal.kind,
-                OtaFailureKind::OperationRefused {
-                    phase: OtaStatusPhase::Begin,
-                    detail: 0,
-                }
-            );
-            let &[(id, aborted_at)] = session.io.io.abort_writes.as_slice() else {
-                panic!("expected exactly one targeted legacy ABORT");
-            };
-            assert_eq!(id, 1);
-            assert_eq!(session.next_begin_at, aborted_at + Duration::from_secs(10));
-        }
-    }
+    let mut io = BeginFixture::new(&[0, 1], 1);
+    io.io.ready_failure = Some(1);
+    io.replacement = Some(begin_status(1, 0x10, 1));
+    let mut session = Session::new(io, &cancel);
+    let previous_admission = session.next_begin_at;
+    let mut live_refusal = None;
+    let outcomes = flash_with(
+        &mut session,
+        &[target(0), target(1)],
+        &image(2),
+        "test/nrf52840",
+        &mut |progress| {
+            if progress.completed == 0
+                && let Some(row) = progress
+                    .ota
+                    .into_iter()
+                    .find(|row| row.id == 1 && row.phase == OtaPhase::Failed)
+            {
+                live_refusal = row.error;
+            }
+        },
+    )
+    .unwrap();
+    assert!(matches!(outcomes[0].outcome, UpdateOutcome::Completed));
+    let refusal = ota_failure(&outcomes[1].outcome);
+    assert_eq!(
+        live_refusal,
+        Some(OtaProgressError::Failure(refusal.clone()))
+    );
+    assert_eq!(refusal.kind, OtaFailureKind::TrackerBeginNeedsDirectLink);
+    assert_eq!(session.io.io.begin_writes.len(), 2);
+    assert!(session.io.io.abort_writes.is_empty());
+    assert_eq!(session.next_begin_at, previous_admission);
 }
 
 #[test]
 fn begin_busy_stays_pending_until_ready_and_does_not_retry_the_ready_peer() {
     let cancel = AtomicBool::new(false);
     let mut io = BeginFixture::new(&[0, 1], 1);
-    io.replacement = Some(begin_status(1, 0, 2));
-    io.delayed = Some((Duration::from_millis(3200), vec![status(1, 1, 0, 0)]));
+    io.before_admission.push_back(Some(begin_status(1, 0, 2)));
     let mut session = Session::new(io, &cancel);
     let outcomes = flash_with(
         &mut session,
@@ -247,6 +264,286 @@ fn begin_busy_stays_pending_until_ready_and_does_not_retry_the_ready_peer() {
         [0, 1, 1]
     );
     assert!(io.abort_writes.is_empty());
+}
+
+#[test]
+fn last_tracker_begin_gets_its_window_and_requires_live_ready_peers() {
+    for (peer_stays_ready, delay_ms, succeeds) in [
+        (true, 14_800, true),
+        (false, 14_800, false),
+        (true, 15_000, false),
+    ] {
+        let cancel = AtomicBool::new(false);
+        let mut io = BeginFixture::new(&[0, 1], 1);
+        io.before_admission = [Some(begin_status(1, 0, 2)), None].into();
+        io.delayed = Some((Duration::from_millis(delay_ms), vec![status(1, 2, 0, 0)]));
+        if !peer_stays_ready {
+            io.peer_stops_reporting = Some((0, Duration::from_secs(10)));
+        }
+        let mut session = Session::new(io, &cancel);
+        let outcomes = flash_with(
+            &mut session,
+            &[target(0), target(1)],
+            &image(2),
+            "test/nrf52840",
+            &mut |_| {},
+        )
+        .unwrap();
+        let io = &session.io.io;
+        let start = io.begin_writes[0].1;
+        assert_eq!(
+            io.begin_writes,
+            [
+                (0, start),
+                (1, start),
+                (1, start + Duration::from_secs(3)),
+                (1, start + Duration::from_secs(6)),
+            ]
+        );
+        let reports: Vec<_> = io
+            .writes
+            .iter()
+            .filter(|report| report[..2] == [BEGIN, 1])
+            .collect();
+        assert!(reports.iter().all(|report| *report == reports[0]));
+        if succeeds {
+            assert!(
+                outcomes
+                    .iter()
+                    .all(|row| matches!(row.outcome, UpdateOutcome::Completed))
+            );
+            assert!(io.completions[0].1 > start + Duration::from_secs(20));
+            assert!(io.abort_writes.is_empty());
+        } else {
+            assert_eq!(
+                ota_failure(&outcomes[0].outcome).kind,
+                OtaFailureKind::BeginUnconfirmed,
+            );
+            assert_eq!(
+                ota_failure(&outcomes[1].outcome).kind,
+                OtaFailureKind::BeginPeerUnconfirmed { slots: 1 },
+            );
+            assert_eq!(io.abort_writes[0].1, start + Duration::from_secs(21));
+            assert!(
+                !io.writes
+                    .iter()
+                    .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE))
+            );
+        }
+    }
+}
+
+#[test]
+fn ambiguous_begin_error_stops_the_receiver_batch_even_at_its_expiry_boundary() {
+    for delay in [Duration::ZERO, Duration::from_secs(15)] {
+        let cancel = AtomicBool::new(false);
+        let mut io = BeginFixture::new(&[0, 1, 2], 1);
+        io.replacement = Some(if delay.is_zero() {
+            begin_status(1, 0x10, 0)
+        } else {
+            io.delayed = Some((delay, vec![begin_status(1, 0x10, 0)]));
+            status(1, 0, 0, 0)
+        });
+        let mut session = Session::new(io, &cancel);
+        let outcomes = flash_with(
+            &mut session,
+            &[target(0), target(1), target(2)],
+            &image(2),
+            "test/nrf52840",
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            ota_failure(&outcomes[0].outcome).kind,
+            OtaFailureKind::BeginPeerUnconfirmed { slots: 0b10 }
+        );
+        assert_eq!(
+            ota_failure(&outcomes[1].outcome).kind,
+            OtaFailureKind::TrackerBeginUnconfirmedStatus
+        );
+        assert_eq!(
+            ota_failure(&outcomes[2].outcome).kind,
+            OtaFailureKind::BeginBatchSkipped { slots: 0b10 }
+        );
+        let io = &session.io.io;
+        assert_eq!(io.begin_writes.len(), if delay.is_zero() { 2 } else { 4 });
+        assert!(
+            !io.writes
+                .iter()
+                .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE))
+        );
+        assert_eq!(
+            io.abort_writes
+                .iter()
+                .map(|&(id, _)| id)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        if !delay.is_zero() {
+            assert_eq!(io.abort_writes[0].1, io.begin_writes[0].1 + delay);
+        }
+    }
+}
+
+#[test]
+fn ambiguous_retry_write_leaves_no_third_begin_or_data() {
+    let cancel = AtomicBool::new(false);
+    let mut io = BeginFixture::new(&[0, 1], 1);
+    io.before_admission.push_back(None);
+    io.io.begin_write_error = Some(1);
+    let mut session = Session::new(io, &cancel);
+    let outcomes = flash_with(
+        &mut session,
+        &[target(0), target(1)],
+        &image(2),
+        "test/nrf52840",
+        &mut |_| {},
+    )
+    .unwrap();
+    let error = ota_failure(&outcomes[1].outcome);
+    assert_eq!(error.kind, OtaFailureKind::BeginUnconfirmed);
+    assert!(
+        error
+            .diagnostic
+            .as_deref()
+            .is_some_and(|diagnostic| diagnostic.contains("ambiguous BEGIN failure"))
+    );
+    assert_eq!(
+        session.io.io.begin_writes.len(),
+        3,
+        "one initial write per slot and the failed retry"
+    );
+    assert!(
+        !session
+            .io
+            .io
+            .writes
+            .iter()
+            .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE))
+    );
+}
+
+#[test]
+fn cancellation_between_begin_retries_stops_admission() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut io = BeginFixture::new(&[0], 0);
+    io.muted_until = Some(Duration::MAX);
+    io.io.cancel_on_read_at = Some((Duration::from_secs(5), cancel.clone()));
+    let mut session = Session::new(io, &cancel);
+    let outcomes = flash_with(
+        &mut session,
+        &[target(0)],
+        &image(2),
+        "test/nrf52840",
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(failure(&outcomes[0].outcome).contains("cancelled"));
+    let io = &session.io.io;
+    assert_eq!(io.begin_writes.len(), 2);
+    assert_eq!(io.abort_writes.len(), 1);
+    assert!(
+        !io.writes
+            .iter()
+            .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE))
+    );
+}
+
+#[test]
+fn reassignment_between_begin_retries_revokes_the_slot() {
+    let cancel = AtomicBool::new(false);
+    let mut io = BeginFixture::new(&[0, 1], 1);
+    io.io.queue_reassignment(1);
+    let records = io.io.incoming.drain(..).collect();
+    io.replacement = Some(status(1, 0, 0, 0));
+    io.delayed = Some((Duration::from_millis(3_500), records));
+    let mut session = Session::new(io, &cancel);
+    let outcomes = flash_with(
+        &mut session,
+        &[target(0), target(1)],
+        &image(2),
+        "test/nrf52840",
+        &mut |_| {},
+    )
+    .unwrap();
+    let error = ota_failure(&outcomes[1].outcome);
+    assert!(
+        error
+            .diagnostic
+            .as_deref()
+            .is_some_and(|diagnostic| diagnostic.contains("reassigned"))
+    );
+    assert!(
+        error
+            .abort_error
+            .as_deref()
+            .is_some_and(|cleanup| cleanup.contains("ABORT skipped"))
+    );
+    let io = &session.io.io;
+    assert_eq!(io.begin_writes.len(), 3);
+    assert_eq!(io.abort_writes.len(), 1);
+    assert_eq!(io.abort_writes[0].0, 0);
+    assert!(
+        !io.writes
+            .iter()
+            .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE))
+    );
+}
+
+#[test]
+fn missing_receiver_self_update_begin_is_not_replayed() {
+    let cancel = AtomicBool::new(false);
+    let mut io = BeginFixture::new(&[], RECEIVER_ID);
+    io.muted_until = Some(Duration::MAX);
+    let mut session = Session::new(io, &cancel);
+    let outcomes = flash_with(
+        &mut session,
+        &[target(RECEIVER_ID)],
+        &image(2),
+        "test/nrf52840",
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(failure(&outcomes[0].outcome).contains("did not acknowledge ESB command 0xF2"));
+    let io = &session.io.io;
+    assert_eq!(io.begin_writes.len(), 1);
+    assert_eq!(io.abort_writes.len(), 1);
+    assert_eq!(io.abort_writes[0].0, RECEIVER_ID);
+    assert!(
+        !io.writes
+            .iter()
+            .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE))
+    );
+}
+
+#[test]
+fn begin_ready_cannot_authorize_data_with_an_unselected_roster_member() {
+    let cancel = AtomicBool::new(false);
+    let mut io = BeginFixture::new(&[0], 0);
+    let mut oversized = status(0, 1, 0, 0);
+    oversized[10] = 2;
+    io.replacement = Some(oversized);
+    let mut session = Session::new(io, &cancel);
+    let outcomes = flash_with(
+        &mut session,
+        &[target(0)],
+        &image(2),
+        "test/nrf52840",
+        &mut |_| {},
+    )
+    .unwrap();
+    let failure = ota_failure(&outcomes[0].outcome);
+    assert_eq!(failure.kind, OtaFailureKind::BeginUnconfirmed);
+    assert!(failure.diagnostic.as_deref().unwrap().contains("roster"));
+    assert_eq!(session.io.io.begin_writes.len(), 1);
+    assert!(
+        !session
+            .io
+            .io
+            .writes
+            .iter()
+            .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE))
+    );
 }
 
 #[test]
@@ -306,10 +603,14 @@ fn complete_during_begin_is_not_success_or_permission_to_transfer() {
 }
 
 #[test]
-fn begin_with_nonzero_counters_cannot_authorize_shared_data() {
+fn begin_with_nonzero_counters_cannot_authorize_shared_data_after_ready() {
     let cancel = AtomicBool::new(false);
-    let mut io = BeginFixture::new(&[0, 1, 2], 1);
-    io.replacement = Some(status(1, 2, 1, 60));
+    let mut io = BeginFixture::new(&[0, 1, 2], 0);
+    io.delayed = Some((
+        Duration::from_millis(300),
+        vec![status(1, 2, 1, 60), status(0, 1, 0, 0)],
+    ));
+    io.replacement = Some(status(0, 0, 0, 0));
     let mut session = Session::new(io, &cancel);
     let outcomes = flash_with(
         &mut session,
