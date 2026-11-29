@@ -9,6 +9,8 @@
 
 ## [未发布]
 
+## [0.7.2] - 2026-11-29
+
 ### 修复
 
 - 无线更新查询固件信息时，助手对每台追踪器最多等 10 秒接收首个回复分片，为中继切回直连留出时间。收到首片即停止补发查询；接收器自身的 USB 查询超时不变。
@@ -244,7 +246,8 @@
 - 陀螺仪校准指引、支持 SVG 导出的温度校准分析，以及 RSSI 信道分析。
 - 英文与简体中文界面、深浅主题，以及支持完整固件和无固件构建模式的 Windows 与 Linux 打包。
 
-[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.1...HEAD
+[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.5.0...v0.6.0
