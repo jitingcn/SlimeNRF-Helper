@@ -184,11 +184,9 @@ fn category_jumps_reveal_controls_and_locale_refresh_keeps_view_state(cx: &mut T
         window.input("language", cx);
         let input_id = fixture.workbench.read(cx).settings.search.entity_id();
         fixture.workbench.update(cx, |this, cx| {
-            let mut preferences = this.preferences.clone();
-            preferences.language = Language::SimplifiedChinese;
             // Exercise the owner with inventory admission already occupied, without device IO.
             this.scanning_inventory = true;
-            this.update_preferences(preferences, window, cx);
+            this.set_language(Some(Language::SimplifiedChinese), window, cx);
             assert!(this.inventory_task.is_none());
             this.scanning_inventory = false;
         });
@@ -1087,7 +1085,7 @@ fn real_preference_controls_apply_immediately_and_save_only_to_the_private_store
                 let item = window
                     .within("popup-menu")
                     .find_by_label(option.native_name());
-                assert_eq!(item.checked() == Some(true), option == current);
+                assert_eq!(item.checked() == Some(true), Some(option) == current);
             }
             click_language_option(language, window, cx);
             fixture.workbench.update(cx, |this, _| {
@@ -1097,7 +1095,10 @@ fn real_preference_controls_apply_immediately_and_save_only_to_the_private_store
             window.render_frame(cx);
             assert!(!fixture.workbench.read(cx).scanning_inventory);
             assert!(fixture.workbench.read(cx).inventory_task.is_none());
-            assert_eq!(fixture.workbench.read(cx).preferences.language, language);
+            assert_eq!(
+                fixture.workbench.read(cx).preferences.language,
+                Some(language)
+            );
             assert_eq!(
                 fixture.workbench.read(cx).settings.search.entity_id(),
                 input_id
@@ -1233,14 +1234,14 @@ fn home_language_menu_applies_by_keyboard_and_persists_without_visiting_settings
         assert_eq!(window.find("home-language").focused(), Some(true));
         assert_eq!(
             fixture.workbench.read(cx).preferences.language,
-            Language::English
+            Some(Language::English)
         );
         fixture
             .workbench
             .update(cx, |this, _| this.scanning_inventory = true);
         window.press("enter", cx);
         let native_name = Language::SimplifiedChinese.native_name();
-        for _ in 0..Language::ALL.len() {
+        for _ in 0..=Language::ALL.len() {
             if window
                 .within("popup-menu")
                 .find_by_label(native_name)
@@ -1265,7 +1266,7 @@ fn home_language_menu_applies_by_keyboard_and_persists_without_visiting_settings
         });
         assert_eq!(
             fixture.workbench.read(cx).preferences.language,
-            Language::SimplifiedChinese
+            Some(Language::SimplifiedChinese)
         );
     })
     .unwrap();
@@ -1287,6 +1288,91 @@ fn home_language_menu_applies_by_keyboard_and_persists_without_visiting_settings
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn selecting_follow_system_clears_a_pin_even_when_the_locale_is_unchanged(cx: &mut TestAppContext) {
+    let runtime = crate::app_runtime::AppRuntime::new().unwrap();
+    let _ui_session = crate::test_support::UiTestSession::new(cx);
+    let fixture = fixture_with_executor(cx, 1100., 760., runtime.executor(), None);
+    let path = fixture.directory.path().join("preferences.json");
+    std::fs::write(&path, br#"{"language":"en"}"#).unwrap();
+    let system_language = Language::from_system();
+    let auto = rust_i18n::t!(
+        "app.settings.language.follow_system",
+        locale = system_language.code()
+    );
+    let pinned_label = format!("Language / 语言: {}", system_language.native_name());
+    let auto_label = format!("Language / 语言: {auto}");
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("nav-settings", cx);
+        fixture
+            .workbench
+            .update(cx, |this, _| this.scanning_inventory = true);
+        window.click("settings-language", cx);
+        click_language_option(system_language, window, cx);
+        assert_eq!(
+            fixture.workbench.read(cx).preferences.language,
+            Some(system_language)
+        );
+        assert_eq!(&*rust_i18n::locale(), system_language.code());
+        assert_eq!(
+            window.find("settings-language").label(),
+            Some(pinned_label.as_str())
+        );
+    })
+    .unwrap();
+    settle_settings(cx, &fixture);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["language"], system_language.code());
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("settings-language", cx);
+        let menu = window.within("popup-menu");
+        assert_ne!(menu.find_by_label(auto.as_ref()).checked(), Some(true));
+        assert_eq!(
+            menu.find_by_label(system_language.native_name()).checked(),
+            Some(true)
+        );
+        window.press("down", cx);
+        assert_eq!(
+            window
+                .within("popup-menu")
+                .find_by_label(auto.as_ref())
+                .selected(),
+            Some(true)
+        );
+        window.press("enter", cx);
+        fixture.workbench.update(cx, |this, _| {
+            assert!(this.inventory_task.is_none());
+            this.scanning_inventory = false;
+        });
+        assert_eq!(fixture.workbench.read(cx).preferences.language, None);
+        assert_eq!(&*rust_i18n::locale(), system_language.code());
+    })
+    .unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("settings-language").label(),
+            Some(auto_label.as_str())
+        );
+        window.click("settings-language", cx);
+        let menu = window.within("popup-menu");
+        assert_eq!(menu.find_by_label(auto.as_ref()).checked(), Some(true));
+        for &language in Language::ALL {
+            assert_ne!(
+                menu.find_by_label(language.native_name()).checked(),
+                Some(true)
+            );
+        }
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(saved.get("language").is_none());
 }
 
 #[gpui_kit::test]
@@ -1437,10 +1523,8 @@ fn searched_settings_survive_error_locale_and_narrow_resize_with_real_preference
     // The query hides language controls, so use their production preference owner directly.
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.workbench.update(cx, |this, cx| {
-            let mut preferences = this.preferences.clone();
-            preferences.language = Language::SimplifiedChinese;
             this.scanning_inventory = true;
-            this.update_preferences(preferences, window, cx);
+            this.set_language(Some(Language::SimplifiedChinese), window, cx);
             assert!(this.inventory_task.is_none());
             this.scanning_inventory = false;
         });

@@ -26,7 +26,7 @@ impl UiTestSession {
         // Lazy backend initialization can write the process locale before its first lookup.
         let _ = crate::_rust_i18n_backend();
         let _ = gpui_kit::component::_rust_i18n_backend();
-        rust_i18n::set_locale("en");
+        crate::i18n::set_language(crate::features::settings::store::Language::English);
         let session = Self {
             context: cx.clone(),
             previous_locale,

@@ -1,7 +1,7 @@
 use super::{PreferenceIo, SaveTarget};
 use crate::{
     application::Workbench,
-    features::settings::store::{AccentColor, Preferences},
+    features::settings::store::{AccentColor, Language, Preferences},
 };
 use futures_util::FutureExt as _;
 use gpui_kit::{
@@ -66,6 +66,7 @@ impl IoGate {
 
 fn preferences(accent: AccentColor) -> Preferences {
     Preferences {
+        language: Some(Language::English),
         accent,
         ..Preferences::default()
     }

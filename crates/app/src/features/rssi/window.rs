@@ -1052,13 +1052,8 @@ mod tests {
             ),
         ] {
             cx.update(|cx| {
-                crate::features::settings::theme::apply(
-                    &crate::features::settings::store::Preferences {
-                        language,
-                        ..Default::default()
-                    },
-                    cx,
-                );
+                crate::i18n::set_language(language);
+                crate::features::settings::theme::apply(&Default::default(), cx);
                 gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.));
             });
             settle_rssi_layout(cx, fixture.handle);

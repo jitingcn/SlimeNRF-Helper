@@ -75,7 +75,7 @@ Report macOS problems in [GitHub Issues](https://github.com/jitingcn/SlimeNRF-He
 <a id="first-use"></a>
 ## Use the application for the first time
 
-The application opens **Home** on each launch. The dropdown at the top right shows the current language. Open it and choose a language by its native name; Home changes immediately. If saved preferences cannot be read, the application opens Settings instead and leaves the existing file unchanged.
+The application opens **Home** on each launch. The language menu at the top right defaults to **Follow system**. Choose a language by its native name to switch immediately, or choose **Follow system** to return to automatic selection. If saved preferences cannot be read, the application opens Settings instead and leaves the existing file unchanged.
 
 Choose **Connect your devices** for the connection guide:
 
@@ -445,7 +445,7 @@ Open **Settings** at the bottom of the sidebar.
 - In **Devices**, **Minimal firmware confirmation** is off by default. When enabled, an intentional start action can skip the final confirmation for positively matching firmware. Unknown or conflicting board/profile hints still require explicit compatibility-risk confirmation. This does not disable image-format, MCU, address, device-identity, or ownership checks, and does not start an update when you choose a file.
 - Under **About**, use **Project repositories** to open the application, receiver firmware, tracker firmware, or bootloader repository in your browser.
 
-Language, light or dark appearance, theme color, advanced features, and minimal firmware confirmation take effect immediately. Preferences are saved in the platform's user configuration directory, not the source directory. Until you choose a language, the application uses a supported language matching the system locale, or English if there is no match. Damaged, unsupported, unreadable, oversized, or non-regular preference inputs are not overwritten. If saving fails, the existing preference file remains intact. The application reports that the change applies only to this session and offers a retry. Switching pages or themes does not recreate communication sessions.
+Language, appearance, theme color, advanced features, and minimal firmware confirmation take effect immediately. Preferences are saved in the platform's user configuration directory, not the source directory. **Follow system** detects the system language when selected and on each launch. If no translation matches, the interface uses English. Choosing a named language keeps it selected regardless of the system language. Damaged, unsupported, unreadable, oversized, or non-regular preference inputs are not overwritten. If saving fails, the existing preference file remains intact. The application reports that the change applies only to this session and offers a retry. Switching pages or themes does not recreate communication sessions.
 
 Saving runs in the background. Normal application exit waits for the latest preference change to finish saving.
 

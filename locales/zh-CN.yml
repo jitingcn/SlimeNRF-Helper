@@ -123,7 +123,8 @@ app:
       save: "无法将设置保存到 %{path}：%{error}"
       session_only: "保存失败，更改仅在本次运行生效：%{error}"
     language:
-      hint: "选择整个应用使用的语言。"
+      follow_system: "跟随系统"
+      hint: "“跟随系统”会在启动应用或选择此选项时检测系统语言。无法匹配时使用英语。"
       title: "Language / 语言"
     notices:
       title: "许可证与第三方声明"

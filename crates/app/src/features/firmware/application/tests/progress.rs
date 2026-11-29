@@ -1012,12 +1012,9 @@ fn synthetic_uf2_progress_cancellation_and_results_survive_locales_and_resize(
             "等待最终结果",
         ),
     ] {
-        let preferences = Preferences {
-            language,
-            ..Preferences::default()
-        };
         cx.update(|cx| {
-            crate::features::settings::theme::apply(&preferences, cx);
+            crate::i18n::set_language(language);
+            crate::features::settings::theme::apply(&Preferences::default(), cx);
             gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.));
         });
         let expected: Vec<_> = volumes
@@ -1057,7 +1054,7 @@ fn synthetic_uf2_progress_cancellation_and_results_survive_locales_and_resize(
         })
         .expect("start synthetic held firmware job");
         fixture.workbench.update(cx, |this, cx| {
-            this.preferences = preferences;
+            this.preferences.language = Some(language);
             this.flash = FlashState {
                 activity_origin: Mode::Uf2,
                 operation_origin: Mode::Uf2,
@@ -1402,11 +1399,7 @@ fn synthetic_opendfu_progress_tracks_transfer_until_the_worker_joins(cx: &mut Te
         &runtime,
         private_preferences.path().join("preferences.json"),
     );
-    let preferences = Preferences {
-        language: Language::English,
-        ..Preferences::default()
-    };
-    cx.update(|cx| crate::features::settings::theme::apply(&preferences, cx));
+    cx.update(|cx| crate::features::settings::theme::apply(&Preferences::default(), cx));
     let (updates, wait_for_update) = mpsc::channel();
     let (published, progress_published) = mpsc::channel();
     let job = Job::start(move |cancel, emit| {
@@ -1430,7 +1423,6 @@ fn synthetic_opendfu_progress_tracks_transfer_until_the_worker_joins(cx: &mut Te
     })
     .expect("start synthetic OpenDFU worker");
     fixture.workbench.update(cx, |this, cx| {
-        this.preferences = preferences;
         this.flash = FlashState {
             mode: Mode::OpenDfu,
             activity_origin: Mode::OpenDfu,

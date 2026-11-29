@@ -1,4 +1,5 @@
 use super::{FeaturePage, Workbench};
+use crate::features::settings::store::{Language, Preferences};
 use gpui_kit::AppContext as _;
 use std::sync::Arc;
 
@@ -35,7 +36,10 @@ pub(super) fn offline_workbench(
         page_focus: cx.focus_handle().tab_stop(false),
         tools_page_focus: cx.focus_handle(),
         calibration_page_focus: cx.focus_handle(),
-        preferences: Default::default(),
+        preferences: Preferences {
+            language: Some(Language::English),
+            ..Preferences::default()
+        },
         settings: super::settings_page::SettingsUiState::new(window, cx),
         registry: Default::default(),
         app_update: super::app_update::AppUpdateState::offline(),
@@ -76,8 +80,8 @@ pub(super) fn offline_workbench(
 
 mod tests {
     use super::{Workbench, offline_workbench};
-    use crate::features::settings::store::{Language, Preferences};
     use crate::test_support::{UI_TEST_LOCALE, UiTestSession};
+    use crate::{features::settings::store::Language, i18n};
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, MouseButton, TestAppContext, VisualContext as _,
         WeakEntity,
@@ -148,13 +152,8 @@ mod tests {
             "the English context must finish real on_quit cleanup before another locale enters",
         );
         cx.update(|cx| {
-            crate::features::settings::theme::apply(
-                &Preferences {
-                    language: Language::SimplifiedChinese,
-                    ..Preferences::default()
-                },
-                cx,
-            );
+            i18n::set_language(Language::SimplifiedChinese);
+            cx.refresh_windows();
         });
         let (handle, _) = retained_registry(&mut cx, runtime.executor());
         cx.update_window(handle, |_, window, cx| {
@@ -186,13 +185,8 @@ mod tests {
             .unwrap();
 
             cx.update(|cx| {
-                crate::features::settings::theme::apply(
-                    &Preferences {
-                        language: Language::SimplifiedChinese,
-                        ..Preferences::default()
-                    },
-                    cx,
-                );
+                i18n::set_language(Language::SimplifiedChinese);
+                cx.refresh_windows();
             });
             let (second, second_workbench) = retained_registry(&mut cx, runtime.executor());
             retained.push(second_workbench);
@@ -207,7 +201,10 @@ mod tests {
                 })
                 .unwrap();
             }
-            cx.update(|cx| crate::features::settings::theme::apply(&Preferences::default(), cx));
+            cx.update(|cx| {
+                i18n::set_language(Language::English);
+                cx.refresh_windows();
+            });
             let on_quit = cleaned_up.clone();
             cx.on_quit(move || on_quit.store(true, Ordering::Release));
             let position = cx

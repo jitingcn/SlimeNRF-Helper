@@ -4,30 +4,37 @@ use gpui_kit::component::{
     button::Button,
     menu::{DropdownMenu, PopupMenuItem},
 };
-use gpui_kit::{Anchor, App, IntoElement, Styled as _, Window};
+use gpui_kit::{Anchor, App, IntoElement, SharedString, Styled as _, Window};
+
+fn language_label(language: Option<Language>) -> SharedString {
+    match language {
+        Some(language) => SharedString::new_static(language.native_name()),
+        None => rust_i18n::t!("app.settings.language.follow_system").into(),
+    }
+}
 
 pub(crate) fn language_picker(
     id: &'static str,
-    current: Language,
-    on_change: impl Fn(Language, &mut Window, &mut App) + Clone + 'static,
+    current: Option<Language>,
+    on_change: impl Fn(Option<Language>, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
-    let name = current.native_name();
+    let name = language_label(current);
     let title = rust_i18n::t!("app.settings.language.title");
     Button::new(id)
         .outline()
         .small()
         .max_w_full()
         .icon(IconName::Globe)
-        .label(name)
         .accessibility_label(format!("{title}: {name}"))
+        .label(name)
         .dropdown_caret(true)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            Language::ALL
-                .iter()
-                .fold(menu.scrollable(true), |menu, &language| {
+            std::iter::once(None)
+                .chain(Language::ALL.iter().copied().map(Some))
+                .fold(menu.scrollable(true), |menu, language| {
                     let on_change = on_change.clone();
                     menu.item(
-                        PopupMenuItem::new(language.native_name())
+                        PopupMenuItem::new(language_label(language))
                             .checked(language == current)
                             .on_click(move |_, window, cx| on_change(language, window, cx)),
                     )

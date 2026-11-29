@@ -56,8 +56,6 @@ pub(crate) fn accent_primary(appearance: Appearance, accent: AccentColor) -> Hsl
 }
 
 pub(crate) fn apply(preferences: &Preferences, cx: &mut App) {
-    // The component setter updates rust-i18n's shared application locale as well.
-    gpui_kit::component::set_locale(preferences.language.code());
     // Reload the complete mode baseline so switching away from Sakura also
     // resets its surface and semantic overrides, including within the same mode.
     // Theme::change/update refresh windows and sync the base terminal selection.

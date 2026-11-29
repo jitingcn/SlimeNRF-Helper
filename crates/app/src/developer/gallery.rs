@@ -29,8 +29,8 @@ use crate::{
         language_picker::language_picker,
         terminal_transcript::{TerminalTranscript, TranscriptState, TranscriptViewport},
     },
-    features::settings::store::{Appearance, Preferences},
-    i18n::tr,
+    features::settings::store::{Appearance, Language, Preferences},
+    i18n::{set_language, tr},
 };
 
 // Logical pixels define the native window boundary; interior spacing uses rems.
@@ -145,6 +145,7 @@ impl Gallery {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Preferences are an in-memory value only; neither settings::load nor save is called.
         let preferences = Preferences::default();
+        set_language(preferences.language.unwrap_or_else(Language::from_system));
         theme::apply(&preferences, cx);
         let base_font_size = cx.theme().font_size;
         let selection = TextSelectionHandle::new(String::new(), cx);
@@ -320,7 +321,12 @@ impl Gallery {
                     move |language, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             this.preferences.language = language;
-                            this.apply_options(cx);
+                            let _locale_changed =
+                                set_language(language.unwrap_or_else(Language::from_system));
+                            #[cfg(target_os = "macos")]
+                            if _locale_changed {
+                                super::bootstrap::set_macos_menus(cx);
+                            }
                             cx.notify();
                         });
                     }

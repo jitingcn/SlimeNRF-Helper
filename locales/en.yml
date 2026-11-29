@@ -123,7 +123,8 @@ app:
       save: "Cannot save settings at %{path}: %{error}"
       session_only: "Changes apply only to this session because saving failed: %{error}"
     language:
-      hint: "Choose the language used throughout the app."
+      follow_system: "Follow system"
+      hint: "“Follow system” checks your system language at startup and when selected. If there’s no match, the app uses English."
       title: "Language / 语言"
     notices:
       title: "Licenses and third-party notices"

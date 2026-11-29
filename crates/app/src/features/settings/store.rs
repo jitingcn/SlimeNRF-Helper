@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 const MAX_STORE_BYTES: usize = 1024 * 1024;
@@ -42,6 +42,13 @@ register_languages! {
     #[default]
     English: "en" => "English",
     SimplifiedChinese: "zh-CN" => "简体中文",
+}
+
+impl Language {
+    /// Match the system locale to a bundled catalog, falling back to English.
+    pub(crate) fn from_system() -> Self {
+        language_for_locale(sys_locale::get_locale().as_deref())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +107,11 @@ impl Appearance {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    pub language: Language,
+    #[serde(
+        deserialize_with = "deserialize_language",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub language: Option<Language>,
     pub accent: AccentColor,
     pub appearance: Appearance,
     pub advanced_features: bool,
@@ -110,10 +121,17 @@ pub struct Preferences {
     pub app_update_last_attempt: Option<u64>,
 }
 
+fn deserialize_language<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Language>, D::Error> {
+    // Absence follows the system; a present field must still name a catalog.
+    Language::deserialize(deserializer).map(Some)
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            language: Language::default(),
+            language: None,
             accent: AccentColor::default(),
             appearance: Appearance::default(),
             advanced_features: false,
@@ -195,25 +213,9 @@ fn invalid_settings(path: &Path, error: impl std::fmt::Display) -> String {
 }
 
 fn load_from(path: &Path) -> Result<Preferences, String> {
-    load_from_with_locale(path, sys_locale::get_locale)
-}
-
-fn load_from_with_locale(
-    path: &Path,
-    locale: impl FnOnce() -> Option<String>,
-) -> Result<Preferences, String> {
-    let mut preferences = match read_document(path)? {
-        Some((preferences, document)) => {
-            if document.get("language").is_some() {
-                return Ok(preferences);
-            }
-            preferences
-        }
-        None => Preferences::default(),
-    };
-    // Resolve the OS language only when no saved language exists; loading never saves.
-    preferences.language = language_for_locale(locale().as_deref());
-    Ok(preferences)
+    Ok(read_document(path)?
+        .map(|(preferences, _)| preferences)
+        .unwrap_or_default())
 }
 
 fn language_for_locale(locale: Option<&str>) -> Language {
@@ -279,10 +281,11 @@ fn save_to(path: &Path, preferences: &Preferences) -> Result<(), String> {
         .unwrap_or_else(|| Value::Object(Map::new()));
     let mut save = || -> Result<(), Box<dyn std::error::Error>> {
         let object = document.as_object_mut().expect("validated settings object");
-        object.insert(
-            "language".to_owned(),
-            serde_json::to_value(preferences.language)?,
-        );
+        if let Some(language) = preferences.language {
+            object.insert("language".to_owned(), serde_json::to_value(language)?);
+        } else {
+            object.remove("language");
+        }
         object.insert(
             "accent".to_owned(),
             serde_json::to_value(preferences.accent)?,
@@ -343,7 +346,7 @@ fn save_to(path: &Path, preferences: &Preferences) -> Result<(), String> {
 mod tests {
     use super::{
         AccentColor, Appearance, Language, MAX_STORE_BYTES, Preferences, language_for_locale,
-        load_from, load_from_with_locale, match_locale, save_to,
+        load_from, match_locale, save_to,
     };
     use std::fs;
 
@@ -395,25 +398,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_preferences_use_system_language_without_creating_a_file() {
+    fn missing_preferences_follow_system_without_creating_a_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nested/preferences.json");
-        for (locale, language) in [
-            (Some("ZH_CN"), Language::SimplifiedChinese),
-            (Some("en-x-slimenrf"), Language::English),
-            (Some("x-slimenrf-unregistered"), Language::English),
-            (None, Language::English),
-        ] {
-            assert_eq!(
-                load_from_with_locale(&path, || locale.map(str::to_owned)).unwrap(),
-                Preferences {
-                    language,
-                    ..Preferences::default()
-                }
-            );
-            assert!(!path.exists());
-            assert!(!path.parent().unwrap().exists());
-        }
+        let preferences = load_from(&path).unwrap();
+        assert_eq!(preferences.language, None);
+        assert_eq!(preferences, Preferences::default());
+        assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
     }
 
     #[test]
@@ -463,56 +455,55 @@ mod tests {
     }
 
     #[test]
-    fn legacy_preferences_without_language_keep_values_and_are_not_rewritten_on_load() {
+    fn preferences_without_language_stay_automatic_after_appearance_save_and_restart() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("preferences.json");
         let original = r#"{"accent":"sakura","appearance":"light","advanced_features":true,"future":{"enabled":true}}"#;
         fs::write(&path, original).unwrap();
-        for (locale, language) in [
-            (Some("ZH_cn"), Language::SimplifiedChinese),
-            (Some("x-slimenrf-unregistered"), Language::English),
-            (None, Language::English),
-        ] {
-            assert_eq!(
-                load_from_with_locale(&path, || locale.map(str::to_owned)).unwrap(),
-                Preferences {
-                    language,
-                    accent: AccentColor::Sakura,
-                    appearance: Appearance::Light,
-                    advanced_features: true,
-                    ..Preferences::default()
-                }
-            );
-            assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        }
-        let preferences = load_from_with_locale(&path, || Some("zh-CN".to_owned())).unwrap();
+
+        let mut preferences = load_from(&path).unwrap();
+        assert_eq!(
+            preferences,
+            Preferences {
+                language: None,
+                accent: AccentColor::Sakura,
+                appearance: Appearance::Light,
+                advanced_features: true,
+                ..Preferences::default()
+            }
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        preferences.appearance = Appearance::Dark;
         save_to(&path, &preferences).unwrap();
+        assert_eq!(load_from(&path).unwrap(), preferences);
         let document: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(document.get("language").is_none());
         assert_eq!(document["future"]["enabled"], true);
-        assert_eq!(document["language"], "zh-CN");
-        assert_eq!(load_from(&path).unwrap(), preferences);
     }
 
     #[test]
-    fn explicit_saved_language_overrides_system_language() {
+    fn legacy_explicit_languages_stay_pinned_until_follow_system_is_saved() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("preferences.json");
         for &language in Language::ALL {
-            let preferences = Preferences {
-                language,
-                ..Preferences::default()
-            };
+            fs::write(&path, format!(r#"{{"language":"{}"}}"#, language.code())).unwrap();
+            let mut preferences = load_from(&path).unwrap();
+            assert_eq!(preferences.language, Some(language));
+            preferences.accent = AccentColor::Blue;
             save_to(&path, &preferences).unwrap();
+            assert_eq!(load_from(&path).unwrap(), preferences);
             let document: serde_json::Value =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             assert_eq!(document["language"], language.code());
-            for locale in [Some("zh-CN"), Some("en-US"), None] {
-                assert_eq!(
-                    load_from_with_locale(&path, || locale.map(str::to_owned)).unwrap(),
-                    preferences
-                );
-            }
+
+            preferences.language = None;
+            save_to(&path, &preferences).unwrap();
+            assert_eq!(load_from(&path).unwrap(), preferences);
+            let document: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert!(document.get("language").is_none());
         }
     }
 
@@ -521,7 +512,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nested/preferences.json");
         let selected = Preferences {
-            language: Language::SimplifiedChinese,
+            language: Some(Language::SimplifiedChinese),
             accent: AccentColor::Sakura,
             appearance: Appearance::Light,
             advanced_features: true,
@@ -539,7 +530,7 @@ mod tests {
         save_to(&path, &changed).unwrap();
         assert_eq!(load_from(&path).unwrap(), changed);
         let changed = Preferences {
-            language: Language::English,
+            language: Some(Language::English),
             ..changed
         };
         save_to(&path, &changed).unwrap();
@@ -582,7 +573,13 @@ mod tests {
         fs::write(&path, &original).unwrap();
 
         let preferences = load_from(&path).unwrap();
-        assert_eq!(preferences, Preferences::default());
+        assert_eq!(
+            preferences,
+            Preferences {
+                language: Some(Language::English),
+                ..Preferences::default()
+            }
+        );
         assert_eq!(fs::read(&path).unwrap(), original);
         save_to(&path, &preferences).unwrap();
         assert_eq!(load_from(&path).unwrap(), preferences);
@@ -670,8 +667,12 @@ mod tests {
         let original = format!(r#"{{"language":"en","future":"{future}"}}"#);
         fs::write(&path, &original).unwrap();
 
-        assert_eq!(load_from(&path).unwrap(), Preferences::default());
-        let error = save_to(&path, &Preferences::default()).unwrap_err();
+        let preferences = Preferences {
+            language: Some(Language::English),
+            ..Preferences::default()
+        };
+        assert_eq!(load_from(&path).unwrap(), preferences);
+        let error = save_to(&path, &preferences).unwrap_err();
         assert!(error.contains(&path.display().to_string()), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
@@ -696,7 +697,13 @@ mod tests {
         assert!(save_to(&path, &Preferences::default()).is_err());
         drop(lock);
         assert_eq!(fs::read(&path).unwrap(), original);
-        assert_eq!(load_from(&path).unwrap(), Preferences::default());
+        assert_eq!(
+            load_from(&path).unwrap(),
+            Preferences {
+                language: Some(Language::English),
+                ..Preferences::default()
+            }
+        );
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
@@ -713,7 +720,7 @@ mod tests {
         assert_eq!(
             preferences,
             Preferences {
-                language: Language::SimplifiedChinese,
+                language: Some(Language::SimplifiedChinese),
                 accent: AccentColor::Blue,
                 appearance: Appearance::Dark,
                 advanced_features: false,
@@ -752,11 +759,11 @@ mod tests {
             save_to(&path, &preferences).unwrap();
             preferences = load_from(&path).unwrap();
             assert_eq!(preferences.advanced_features, enabled);
-            assert_eq!(preferences.language, Language::SimplifiedChinese);
+            assert_eq!(preferences.language, Some(Language::SimplifiedChinese));
             assert_eq!(preferences.accent, AccentColor::Blue);
             for appearance in [Appearance::Light, Appearance::Dark] {
                 let changed = Preferences {
-                    language: Language::English,
+                    language: Some(Language::English),
                     accent: AccentColor::Purple,
                     appearance,
                     ..preferences.clone()
@@ -779,7 +786,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("preferences.json");
         let original = Preferences {
-            language: Language::SimplifiedChinese,
+            language: Some(Language::SimplifiedChinese),
             accent: AccentColor::Blue,
             appearance: Appearance::Light,
             advanced_features: true,

@@ -86,9 +86,9 @@ use crate::{
     domain::Inventory,
     features::{
         commands::batch::BatchRun,
-        settings::store::{self as settings, Preferences},
+        settings::store::{self as settings, Language, Preferences},
     },
-    i18n::tr,
+    i18n::{self, tr},
     sessions::SessionManager,
 };
 
@@ -198,6 +198,7 @@ impl Workbench {
             Ok(preferences) => (preferences, None),
             Err(error) => (Preferences::default(), Some(error)),
         };
+        i18n::set_language(preferences.language.unwrap_or_else(Language::from_system));
         theme::apply(&preferences, cx);
         let batch_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr("serial.terminal.command_placeholder.batch"))

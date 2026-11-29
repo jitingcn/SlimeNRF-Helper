@@ -4,8 +4,11 @@ use super::{
 };
 use crate::{
     components::language_picker::language_picker,
-    features::settings::{store::Preferences, theme},
-    i18n::tr,
+    features::settings::{
+        store::{Language, Preferences},
+        theme,
+    },
+    i18n::{self, tr},
 };
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme, button::Button};
@@ -23,11 +26,7 @@ impl Workbench {
             self.preferences.language,
             move |language, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    let preferences = Preferences {
-                        language,
-                        ..this.preferences.clone()
-                    };
-                    this.update_preferences(preferences, window, cx);
+                    this.set_language(language, window, cx);
                 });
             },
         )
@@ -125,6 +124,42 @@ impl Workbench {
         }
     }
 
+    pub(super) fn set_language(
+        &mut self,
+        language: Option<Language>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shutting_down {
+            return;
+        }
+        let choice_changed = self.preferences.language != language;
+        self.preferences.language = language;
+        self.refresh_language(window, cx);
+        if choice_changed {
+            self.save_preferences(cx);
+        }
+    }
+
+    fn refresh_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let language = self
+            .preferences
+            .language
+            .unwrap_or_else(Language::from_system);
+        if !i18n::set_language(language) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        super::bootstrap::set_macos_menus(cx);
+        self.refresh_pending_status();
+        self.refresh_input_placeholders(window, cx);
+        self.refresh_temperature_locale(cx);
+        self.refresh_rssi_locale(cx);
+        self.refresh_notices_locale(cx);
+        self.scan_inventory(cx);
+        cx.refresh_windows();
+    }
+
     pub(super) fn update_preferences(
         &mut self,
         preferences: Preferences,
@@ -142,23 +177,20 @@ impl Workbench {
         {
             return;
         }
-        let language_changed = self.preferences.language != preferences.language;
+        let language_choice_changed = self.preferences.language != preferences.language;
+        let theme_changed = self.preferences.appearance != preferences.appearance
+            || self.preferences.accent != preferences.accent;
         self.preferences = preferences;
         self.flash
             .set_confirmation_policy(self.preferences.minimal_firmware_confirmation);
         if advanced_changed {
             self.sync_esb_page();
         }
-        theme::apply(&self.preferences, cx);
-        if language_changed {
-            #[cfg(target_os = "macos")]
-            super::bootstrap::set_macos_menus(cx);
-            self.refresh_pending_status();
-            self.refresh_input_placeholders(window, cx);
-            self.refresh_temperature_locale(cx);
-            self.refresh_rssi_locale(cx);
-            self.refresh_notices_locale(cx);
-            self.scan_inventory(cx);
+        if theme_changed {
+            theme::apply(&self.preferences, cx);
+        }
+        if language_choice_changed {
+            self.refresh_language(window, cx);
         }
         self.save_preferences(cx);
     }

@@ -447,9 +447,10 @@ fn receiver_metadata_wraps_without_losing_counts_at_large_zoom_in_both_locales(
     ] {
         cx.update(|cx| {
             let preferences = fixture.workbench.update(cx, |this, _| {
-                this.preferences.language = language;
+                this.preferences.language = Some(language);
                 this.preferences.clone()
             });
+            crate::i18n::set_language(language);
             crate::features::settings::theme::apply(&preferences, cx);
             gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.));
         });
@@ -599,9 +600,10 @@ fn tracker_telemetry_truncates_and_preserves_selection_across_states_and_locales
     ] {
         cx.update(|cx| {
             let preferences = fixture.workbench.update(cx, |this, _| {
-                this.preferences.language = language;
+                this.preferences.language = Some(language);
                 this.preferences.clone()
             });
+            crate::i18n::set_language(language);
             crate::features::settings::theme::apply(&preferences, cx);
             gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.));
         });
@@ -1050,9 +1052,10 @@ fn tracker_telemetry_tooltips_wrap_inside_the_window(cx: &mut TestAppContext) {
     ] {
         cx.update(|cx| {
             let preferences = fixture.workbench.update(cx, |this, _| {
-                this.preferences.language = language;
+                this.preferences.language = Some(language);
                 this.preferences.clone()
             });
+            crate::i18n::set_language(language);
             crate::features::settings::theme::apply(&preferences, cx);
             gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(rem));
         });

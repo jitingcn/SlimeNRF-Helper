@@ -215,7 +215,10 @@ fn gallery_preserves_selection_across_local_content_locale_and_zoom_changes(
 ) {
     let _session = UiTestSession::new(cx);
     let fixture = fixture(cx);
+    let system_language = Language::from_system();
     cx.update_window(fixture.handle, |_, window, cx| {
+        assert_eq!(fixture.gallery.read(cx).preferences.language, None);
+        assert_eq!(&*rust_i18n::locale(), system_language.code());
         assert_eq!(window.find("gallery-scene-controls").checked(), Some(true));
         assert_eq!(window.find("gallery-card-offline").disabled(), Some(true));
         let short_height = window.find("gallery-card-alpha").bounds().size.height;
@@ -251,9 +254,24 @@ fn gallery_preserves_selection_across_local_content_locale_and_zoom_changes(
         click_language_option(Language::SimplifiedChinese, window, cx);
         assert_eq!(
             fixture.gallery.read(cx).preferences.language,
-            Language::SimplifiedChinese
+            Some(Language::SimplifiedChinese)
         );
         assert_eq!(window.find("gallery-scene-terminal").label(), Some("终端"));
+    })
+    .expect("pin the gallery language");
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("gallery-language", cx);
+        window.press("down", cx);
+        assert_eq!(
+            window
+                .within("popup-menu")
+                .find_by_label("跟随系统")
+                .selected(),
+            Some(true)
+        );
+        window.press("enter", cx);
+        assert_eq!(fixture.gallery.read(cx).preferences.language, None);
+        assert_eq!(&*rust_i18n::locale(), system_language.code());
         assert_eq!(fixture.gallery.read(cx).selected, Sample::Beta);
         assert_eq!(window.find("gallery-content-long").checked(), Some(true));
         assert_eq!(window.find("gallery-card-beta").checked(), Some(true));
