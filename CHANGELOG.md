@@ -14,6 +14,10 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Choose the interface language directly from Home or Settings. The default **Follow system** option uses a matching translation or falls back to English. Choose a language by its native name to pin it, or return to **Follow system** at any time.
 - Translators can generate a catalog from English, check it for missing entries and placeholder mismatches, and add new entries without replacing existing translations.
 
+### Fixed
+
+- When a wireless tracker reports start error `BEGIN` (`0x10`, detail `0`), Helper still stops that batch without sending firmware data and cancels every target started in that batch, then continues with later tracker batches on the same receiver after the 10-second abort cooldown if cancellation is submitted cleanly.
+
 ## [0.7.2] - 2026-11-29
 
 ### Fixed

@@ -1307,6 +1307,7 @@ fn flash_validated<T: Transport>(
                     || batch
                         .iter()
                         .any(|&index| session.unfinished[targets[index].id as usize]));
+            let mut stopped_begin_slots = None;
             match result {
                 Ok(()) => {}
                 Err(BatchError::Failed(error)) => {
@@ -1317,13 +1318,21 @@ fn flash_validated<T: Transport>(
                         }
                     }
                 }
-                Err(BatchError::TrackerAdmissionUncertain { slots }) => {
-                    uncertain_tracker_slots = Some(slots);
+                Err(BatchError::TrackerAdmissionUncertain {
+                    slots,
+                    block_later_batches,
+                }) => {
+                    if block_later_batches {
+                        uncertain_tracker_slots = Some(slots);
+                    } else {
+                        stopped_begin_slots = Some(slots);
+                    }
                 }
             }
             // COMPLETE already retires the firmware participant. Successful
             // targets get no ABORT and lose only their own pin; future prepared
             // targets remain pinned through reads/admission and later groups.
+            let mut abort_failed = false;
             for &index in batch {
                 let id = targets[index].id;
                 match &mut results[index].outcome {
@@ -1331,16 +1340,21 @@ fn flash_validated<T: Transport>(
                         if let Err(cleanup) = session.abort(id) {
                             error.push_str("; OTA abort failed: ");
                             error.push_str(&cleanup);
+                            abort_failed = true;
                         }
                     }
                     UpdateOutcome::OtaFailed(failure) => {
                         if let Err(cleanup) = session.abort(id) {
                             failure.abort_error = Some(cleanup);
+                            abort_failed = true;
                         }
                     }
                     _ => {}
                 }
                 session.retire(id);
+            }
+            if abort_failed && let Some(slots) = stopped_begin_slots {
+                uncertain_tracker_slots = Some(slots);
             }
             let now = session.io.now();
             if started_tracker_batch {
@@ -1376,7 +1390,10 @@ fn transfer_slot(id: u8) -> usize {
 #[derive(Debug)]
 enum BatchError {
     Failed(String),
-    TrackerAdmissionUncertain { slots: u16 },
+    TrackerAdmissionUncertain {
+        slots: u16,
+        block_later_batches: bool,
+    },
 }
 
 impl From<String> for BatchError {
@@ -1389,6 +1406,7 @@ fn fail_tracker_begin(
     results: &mut [TargetOutcome],
     indices: impl IntoIterator<Item = usize>,
     slots: u16,
+    block_later_batches: bool,
     diagnostic: Option<&str>,
     cancel: &AtomicBool,
 ) -> BatchError {
@@ -1410,7 +1428,10 @@ fn fail_tracker_begin(
             });
         }
     }
-    BatchError::TrackerAdmissionUncertain { slots }
+    BatchError::TrackerAdmissionUncertain {
+        slots,
+        block_later_batches,
+    }
 }
 
 // Receiver 4cf7079 expires an unacknowledged radio BEGIN after 15 seconds.
@@ -1438,6 +1459,7 @@ fn wait_begin<T: Transport>(
     let mut ready_at = [None; SLOTS + 1];
     let mut fresh_after = None;
     let mut uncertain = 0_u16;
+    let mut begin_status_error = 0_u16;
 
     let wait_result = 'listen: loop {
         let now = session.io.now();
@@ -1463,13 +1485,21 @@ fn wait_begin<T: Transport>(
                 continue;
             };
             let slot = transfer_slot(status.id);
-            if (trackers && uncertain & (1 << slot) != 0) || status.is_begin_busy() {
+            if (trackers && (uncertain | begin_status_error) & (1 << slot) != 0)
+                || status.is_begin_busy()
+            {
                 continue;
             }
             if let Some(kind) = status.refusal(OtaStatusPhase::Begin) {
                 if kind == OtaFailureKind::TrackerBeginUnconfirmedStatus {
-                    // Expiry may mean the tracker entered OTA but its reply was lost.
-                    uncertain |= 1 << slot;
+                    // Expiry may mean the tracker entered OTA, so withhold DATA
+                    // for this batch. Receiver removes this slot before 0x10, so
+                    // later batches can proceed once this batch aborts cleanly.
+                    if usize::from(status.participants) > submitted {
+                        uncertain |= 1 << slot;
+                    } else {
+                        begin_status_error |= 1 << slot;
+                    }
                     results[states[position].index].outcome = UpdateOutcome::OtaFailed(kind.into());
                 } else {
                     let state = states.remove(position);
@@ -1511,7 +1541,7 @@ fn wait_begin<T: Transport>(
         }
         telemetry.outcomes(results, observed_at);
         telemetry.publish(observed_at, progress);
-        if uncertain != 0 || states.is_empty() {
+        if uncertain != 0 || begin_status_error != 0 || states.is_empty() {
             break Ok(());
         }
         if states
@@ -1559,20 +1589,32 @@ fn wait_begin<T: Transport>(
     };
 
     if trackers {
-        let slots = states
-            .iter()
-            .filter(|state| {
-                ready_at[transfer_slot(state.id)]
-                    .is_none_or(|at| fresh_after.is_some_and(|since| at < since))
-            })
-            .fold(uncertain, |slots, state| slots | (1 << state.id));
+        let unconfirmed = if begin_status_error != 0 && uncertain == 0 && wait_result.is_ok() {
+            // Exited early on 0x10/0; stop this batch without sending DATA and
+            // ABORT every submitted slot, blocking later batches only if cleanup fails.
+            0
+        } else {
+            states
+                .iter()
+                .filter(|state| {
+                    begin_status_error & (1 << state.id) == 0
+                        && ready_at[transfer_slot(state.id)]
+                            .is_none_or(|at| fresh_after.is_some_and(|since| at < since))
+                })
+                .fold(uncertain, |slots, state| slots | (1 << state.id))
+        };
+        let slots = unconfirmed | begin_status_error;
         if slots != 0 {
             // DATA feeds one shared ring irrespective of the slot in its
-            // HID report. Best-effort ABORT is not proof of cleanup.
+            // HID report. Best-effort ABORT is not proof of cleanup for
+            // unanswered starts; a 0x10 status error only blocks later batches
+            // if another anomaly occurred, reads failed, or ABORT submission fails.
+            let block_later_batches = unconfirmed != 0 || wait_result.is_err();
             return Err(fail_tracker_begin(
                 results,
                 states.iter().map(|state| state.index),
                 slots,
+                block_later_batches,
                 wait_result.as_ref().err().map(String::as_str),
                 session.cancel,
             ));
@@ -1629,6 +1671,7 @@ fn run_batch<T: Transport>(
                     results,
                     indices.iter().copied(),
                     slots,
+                    true,
                     Some(&error),
                     session.cancel,
                 ))

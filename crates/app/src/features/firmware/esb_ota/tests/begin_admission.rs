@@ -334,7 +334,7 @@ fn last_tracker_begin_gets_its_window_and_requires_live_ready_peers() {
 }
 
 #[test]
-fn ambiguous_begin_error_stops_the_receiver_batch_even_at_its_expiry_boundary() {
+fn ambiguous_begin_error_stops_only_its_batch_and_waits_for_abort_guard_before_later_batches() {
     for delay in [Duration::ZERO, Duration::from_secs(15)] {
         let cancel = AtomicBool::new(false);
         let mut io = BeginFixture::new(&[0, 1, 2], 1);
@@ -361,16 +361,24 @@ fn ambiguous_begin_error_stops_the_receiver_batch_even_at_its_expiry_boundary() 
             ota_failure(&outcomes[1].outcome).kind,
             OtaFailureKind::TrackerBeginUnconfirmedStatus
         );
-        assert_eq!(
-            ota_failure(&outcomes[2].outcome).kind,
-            OtaFailureKind::BeginBatchSkipped { slots: 0b10 }
-        );
+        assert!(matches!(outcomes[2].outcome, UpdateOutcome::Completed));
         let io = &session.io.io;
-        assert_eq!(io.begin_writes.len(), if delay.is_zero() { 2 } else { 4 });
+        let expected_begins = if delay.is_zero() {
+            vec![0, 1, 2]
+        } else {
+            vec![0, 1, 1, 1, 2]
+        };
+        assert_eq!(
+            io.begin_writes
+                .iter()
+                .map(|&(id, _)| id)
+                .collect::<Vec<_>>(),
+            expected_begins
+        );
         assert!(
             !io.writes
                 .iter()
-                .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE))
+                .any(|r| matches!(r[0], DATA | VERIFY | ACTIVATE) && r[1] != 2)
         );
         assert_eq!(
             io.abort_writes
@@ -379,9 +387,132 @@ fn ambiguous_begin_error_stops_the_receiver_batch_even_at_its_expiry_boundary() 
                 .collect::<Vec<_>>(),
             [0, 1]
         );
+        let last_abort = io.abort_writes[1].1;
+        let later_begin = io
+            .begin_writes
+            .iter()
+            .find(|&&(id, _)| id == 2)
+            .expect("later batch began")
+            .1;
+        assert!(later_begin >= last_abort + Duration::from_secs(10));
         if !delay.is_zero() {
             assert_eq!(io.abort_writes[0].1, io.begin_writes[0].1 + delay);
         }
+    }
+}
+
+#[test]
+fn ambiguous_begin_error_before_peer_ready_aborts_batch_and_allows_later_batches() {
+    let cancel = AtomicBool::new(false);
+    let mut io = BeginFixture::new(&[0, 1, 2], 1);
+    io.peer_stops_reporting = Some((0, Duration::ZERO));
+    io.replacement = Some(begin_status(1, 0x10, 0));
+    let mut session = Session::new(io, &cancel);
+    let outcomes = flash_with(
+        &mut session,
+        &[target(0), target(1), target(2)],
+        &image(2),
+        "test/nrf52840",
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        ota_failure(&outcomes[0].outcome).kind,
+        OtaFailureKind::BeginPeerUnconfirmed { slots: 0b10 }
+    );
+    assert_eq!(
+        ota_failure(&outcomes[1].outcome).kind,
+        OtaFailureKind::TrackerBeginUnconfirmedStatus
+    );
+    assert!(matches!(outcomes[2].outcome, UpdateOutcome::Completed));
+    let io = &session.io.io;
+    assert_eq!(
+        io.abort_writes
+            .iter()
+            .map(|&(id, _)| id)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    let later_begin = io
+        .begin_writes
+        .iter()
+        .find(|&&(id, _)| id == 2)
+        .expect("later batch began")
+        .1;
+    assert!(later_begin >= io.abort_writes[1].1 + Duration::from_secs(10));
+}
+
+#[test]
+fn ambiguous_begin_error_skips_later_batches_when_roster_oversized_or_abort_fails() {
+    let cancel = AtomicBool::new(false);
+
+    // Oversized participant count on 0x10/0 keeps later batches skipped.
+    let mut oversized = begin_status(1, 0x10, 0);
+    oversized[10] = 3;
+    let mut io = BeginFixture::new(&[0, 1, 2], 1);
+    io.replacement = Some(oversized);
+    let mut session = Session::new(io, &cancel);
+    let outcomes = flash_with(
+        &mut session,
+        &[target(0), target(1), target(2)],
+        &image(2),
+        "test/nrf52840",
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        ota_failure(&outcomes[2].outcome).kind,
+        OtaFailureKind::BeginBatchSkipped { slots: 0b10 }
+    );
+    assert!(
+        !session
+            .io
+            .io
+            .writes
+            .iter()
+            .any(|r| r[0] == BEGIN && r[1] == 2)
+    );
+
+    // Failed ABORT on either slot in the stopped batch keeps later batches skipped.
+    for fail_abort_slot in [0_u8, 1_u8] {
+        let cancel = AtomicBool::new(false);
+        let mut io = BeginFixture::new(&[0, 1, 2], 1);
+        io.replacement = Some(begin_status(1, 0x10, 0));
+        io.io.abort_write_error = Some(fail_abort_slot);
+        let mut session = Session::new(io, &cancel);
+        let outcomes = flash_with(
+            &mut session,
+            &[target(0), target(1), target(2)],
+            &image(2),
+            "test/nrf52840",
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            ota_failure(&outcomes[0].outcome).kind,
+            OtaFailureKind::BeginPeerUnconfirmed { slots: 0b10 }
+        );
+        assert_eq!(
+            ota_failure(&outcomes[1].outcome).kind,
+            OtaFailureKind::TrackerBeginUnconfirmedStatus
+        );
+        assert!(
+            ota_failure(&outcomes[usize::from(fail_abort_slot)].outcome)
+                .abort_error
+                .is_some()
+        );
+        assert_eq!(
+            ota_failure(&outcomes[2].outcome).kind,
+            OtaFailureKind::BeginBatchSkipped { slots: 0b10 }
+        );
+        assert!(
+            !session
+                .io
+                .io
+                .writes
+                .iter()
+                .any(|r| r[0] == BEGIN && r[1] == 2)
+        );
     }
 }
 
