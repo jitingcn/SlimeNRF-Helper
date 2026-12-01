@@ -9,6 +9,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-01
+
 ### Added
 
 - Choose the interface language directly from Home or Settings. The default **Follow system** option uses a matching translation or falls back to English. Choose a language by its native name to pin it, or return to **Follow system** at any time.
@@ -16,7 +18,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
-- When a wireless tracker reports start error `BEGIN` (`0x10`, detail `0`), Helper still stops that batch without sending firmware data and cancels every target started in that batch, then continues with later tracker batches on the same receiver after the 10-second abort cooldown if cancellation is submitted cleanly.
+- If a wireless tracker batch hits a `BEGIN` error (`0x10`, detail `0`), Helper stops the batch without sending firmware data and cancels each tracker it tried to start. If the cancellation requests are submitted successfully, Helper waits 10 seconds before continuing with later batches on the same receiver.
 
 ## [0.7.2] - 2026-11-29
 
@@ -255,7 +257,8 @@ Initial standalone application version, documented from the repository's initial
 - Gyroscope calibration guides, temperature calibration analysis with SVG export, and RSSI channel analysis.
 - English and Simplified Chinese interfaces, light and dark themes, and Windows and Linux packaging with full-firmware and no-firmware build modes.
 
-[Unreleased]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.6.0...v0.7.0

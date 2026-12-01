@@ -9,6 +9,8 @@
 
 ## [未发布]
 
+## [0.7.3] - 2026-12-01
+
 ### 新增
 
 - 首页和设置都可直接切换界面语言。默认的**跟随系统**会匹配系统语言，没有对应译本时使用英文。也可以按语言自称手动选择，之后随时切回**跟随系统**。
@@ -16,7 +18,7 @@
 
 ### 修复
 
-- 无线追踪器在启动阶段返回 `BEGIN` 错误（状态 `0x10`，详情码 `0`）时，助手仍会停止本批次、不发送固件数据并按 ID 取消本批已提交启动的目标；取消请求成功提交并经过 10 秒冷却后，继续同一接收器的后续追踪器批次。
+- 无线更新遇到 `BEGIN` 错误（状态 `0x10`，详情码 `0`）时，助手停止当前批次，不发送固件数据，并逐台取消已尝试启动的追踪器。取消请求均成功提交后，等待 10 秒再继续更新同一接收器上的后续批次。
 
 ## [0.7.2] - 2026-11-29
 
@@ -255,7 +257,8 @@
 - 陀螺仪校准指引、支持 SVG 导出的温度校准分析，以及 RSSI 信道分析。
 - 英文与简体中文界面、深浅主题，以及支持完整固件和无固件构建模式的 Windows 与 Linux 打包。
 
-[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...HEAD
+[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.6.0...v0.7.0

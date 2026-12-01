@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "input_sha256": {
-    "Cargo.lock": "a040fa1271c0c22efdf62187ab1fccfd933a78a91678e69d5249e3af3dfb8854",
-    "Cargo.toml": "6f93b2d15e66e0e79b94422a9ac27753e3086c2f33c50645ff07e31122bd6b47",
+    "Cargo.lock": "9859e5617d749aa509aa63f46815289110dea174bde4a27e705c3297823552e7",
+    "Cargo.toml": "e91998cf230f6b2be4a50494459f14c21cf2193265496cffe06a77953c50f742",
     "crates/app/Cargo.toml": "990211e01c711d547d12cd437b1b8cfb563f289d87441234d2ab5ae6a50c1aad",
     "crates/firmware-image/Cargo.toml": "d3bdd031e217e7ec80c7ffec79968d86394638f0e241f058111edd40753319e5",
     "crates/recording/Cargo.toml": "036459dd38d91f190a7f1c2d050c43365e9a940b645dbd49cb77c8c2f66c1675",
@@ -24,7 +24,7 @@
     "LICENSE-MIT": "984757f3c9a84f012b07ae89dc82cf9f9a711bdd61bca51c1e7c24c2173a0778"
   },
   "manifest_semantic_sha256": {
-    "Cargo.toml": "dd351a65fe0fe160066b6959b3a892afb88b846c08fcb206eb3c275d0f58178a",
+    "Cargo.toml": "f25afcd82043e6cd489c59788edd40d53ae7bcdd9633c044daf8f3712b21f4c7",
     "crates/app/Cargo.toml": "d06f95977dfa69316f883c953622c1e8c8e7b624171a4d34188833a1e873cb92",
     "crates/firmware-image/Cargo.toml": "651bec200844128d5050f5fb910675c23b6ee90aab3e692fa973a386a49a3fc4",
     "crates/recording/Cargo.toml": "c0aeb10e4f4c921985c6a946d1d3c0e81f123ee411ebeeb1e6f211fd001d637d",
