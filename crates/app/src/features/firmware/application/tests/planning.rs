@@ -312,11 +312,12 @@ fn copied_uf2_names_freeze_purpose_volume_path_and_shared_payload() {
         ),
     ] {
         let mut image = copied_uf2_image(&catalog, name, bootloader, false);
+        let target = if bootloader { "known_board" } else { "known" };
         assert!(
             image
                 .hints
                 .iter()
-                .any(|hint| hint.board_target == "known" && hint.bootloader == bootloader),
+                .any(|hint| hint.board_target == target && hint.bootloader == bootloader),
             "catalog must identify {name}"
         );
         let provenance = format!("CI provenance | member {name}");
@@ -422,8 +423,9 @@ fn copied_known_uf2_names_still_reject_same_mcu_wrong_board() {
     ] {
         for local in [true, false] {
             let image = copied_uf2_image(&catalog, name, bootloader, local);
+            let target = if bootloader { "peer_board" } else { "peer" };
             assert!(
-                image.hints.iter().any(|hint| hint.board_target == "peer"),
+                image.hints.iter().any(|hint| hint.board_target == target),
                 "catalog must identify the conflicting board for {name}"
             );
             let (_directory, volume) = uf2_volume("known");
@@ -1089,6 +1091,123 @@ fn bootloader_candidates_require_explicit_selection_and_valid_chip_layout() {
     .expect("valid application content can enter risk review despite a conflicting name");
     assert_eq!(
         action_compatibility(&reviewed, Some(&catalog)),
+        Compatibility::Mismatch
+    );
+}
+
+#[test]
+fn promicro_updater_matches_shared_volume_identities_but_not_other_nrf52840_boards() {
+    use crate::application::flash::{
+        Action, Compatibility, ImageCategory, ImageDestination,
+        planning::{action_compatibility, plan_uf2_action},
+    };
+    use crate::features::firmware::board_catalog::Catalog;
+
+    let mut state = FlashState {
+        category: ImageCategory::Bootloader,
+        catalog: Some(Catalog::load_embedded().unwrap()),
+        ..FlashState::default()
+    };
+    let mut image = uf2_test_image(true);
+    image.name = "update-slimenrf_promicro_bootloader-0.11.2-slimenrf_nosd.uf2".into();
+    state.apply_images(ImageDestination::Global, vec![image]);
+    let image = state.image.unwrap();
+    assert_eq!(image.hints.len(), 1);
+    assert_eq!(image.hints[0].board_target, "slimenrf_promicro");
+    let catalog = state.catalog.as_ref();
+    let (_pro_dir, mut pro) = uf2_volume("nRF52840-SlimeNRFTracker-ProMicro");
+    pro.label = "SLIMENRFTRK".into();
+    let (_nano_dir, nano) = uf2_volume("nRF52840-nicenano");
+    let (_legacy_dir, mut legacy) = uf2_volume("");
+    legacy.label = "NICENANO".into();
+    let (_other_dir, other) = uf2_volume("nRF52840-SeeedXiao-v1");
+    for policy in [ConfirmationPolicy::Standard, ConfirmationPolicy::Minimal] {
+        for volumes in [
+            vec![pro.clone()],
+            vec![pro.clone(), nano.clone(), legacy.clone()],
+        ] {
+            let action = plan_uf2_action(
+                catalog,
+                ImageCategory::Bootloader,
+                volumes,
+                image.clone(),
+                policy,
+            )
+            .unwrap();
+            assert!(matches!(
+                action,
+                Action::Uf2(_, _, Uf2ImagePurpose::Bootloader(Nrf52Chip::Nrf52840))
+            ));
+            assert_eq!(
+                action_compatibility(&action, catalog),
+                Compatibility::Matched
+            );
+        }
+    }
+    let mixed = vec![pro, other];
+    assert!(
+        plan_uf2_action(
+            catalog,
+            ImageCategory::Bootloader,
+            mixed.clone(),
+            image.clone(),
+            ConfirmationPolicy::Standard,
+        )
+        .is_err()
+    );
+    let action = plan_uf2_action(
+        catalog,
+        ImageCategory::Bootloader,
+        mixed,
+        image,
+        ConfirmationPolicy::Minimal,
+    )
+    .unwrap();
+    assert_eq!(
+        action_compatibility(&action, catalog),
+        Compatibility::Mismatch
+    );
+}
+
+#[test]
+fn shared_bootloader_token_does_not_share_custom_pins_or_hide_conflicting_hints() {
+    use crate::application::flash::{
+        Compatibility, ImageCategory,
+        planning::{action_compatibility, plan_uf2_action},
+    };
+    use crate::features::firmware::board_catalog::Catalog;
+
+    let mut catalog = Catalog::load_embedded().unwrap();
+    let preset = catalog.board_targets.get_mut("nRF52840-nicenano").unwrap();
+    preset.bootloader = Some(
+        crate::features::firmware::bundled_resources::Resource::File("maintenance.uf2".into()),
+    );
+    let (_directory, pro) = uf2_volume("nRF52840-SlimeNRFTracker-ProMicro");
+    let mut image = uf2_test_image(true);
+    image.hints = catalog.match_filename(&image.name).into();
+    let plan = |image, policy| {
+        plan_uf2_action(
+            Some(&catalog),
+            ImageCategory::Bootloader,
+            vec![pro.clone()],
+            image,
+            policy,
+        )
+    };
+    assert!(plan(image.clone(), ConfirmationPolicy::Standard).is_err());
+    let action = plan(image.clone(), ConfirmationPolicy::Minimal).unwrap();
+    assert_eq!(
+        action_compatibility(&action, Some(&catalog)),
+        Compatibility::Mismatch
+    );
+    image.name = "out/update-slimenrf_promicro_bootloader-main_nosd.uf2".into();
+    image.local = false;
+    let mut hints = catalog.match_filename(&image.name);
+    hints.extend(catalog.match_bootloader_board("xiao_nrf52840_ble"));
+    image.hints = hints.into();
+    let action = plan(image, ConfirmationPolicy::Minimal).unwrap();
+    assert_eq!(
+        action_compatibility(&action, Some(&catalog)),
         Compatibility::Mismatch
     );
 }

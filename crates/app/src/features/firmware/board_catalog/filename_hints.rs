@@ -4,46 +4,81 @@ use super::identities::{
 use super::{Catalog, EsbOtaKind, FirmwareHint, FlashPreset, canonical_board};
 use std::collections::BTreeSet;
 
+impl FlashPreset {
+    fn matches_updater(&self, filename: &str) -> bool {
+        matches_bootloader(self, filename)
+            || self.bootloader.as_ref().is_some_and(|resource| {
+                resource
+                    .filename()
+                    .is_some_and(|pin| matches_exact_pin(pin, filename))
+            })
+    }
+
+    /// A custom pin belongs only to the preset that declares it, even for a shared updater.
+    pub(crate) fn matches_bootloader_name(&self, name: &str) -> bool {
+        let filename = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        self.matches_updater(filename)
+            || (filename_variant(filename) == "Bootloader"
+                && self.targets.iter().any(|target| {
+                    target.image_pins().into_iter().any(|(path, _)| {
+                        path.and_then(|resource| resource.filename())
+                            .is_some_and(|pin| matches_exact_pin(pin, filename))
+                    })
+                }))
+    }
+}
+
+impl super::FlashTarget {
+    pub(crate) fn has_bootloader_pin(&self) -> bool {
+        self.image_pins().into_iter().any(|(path, _)| {
+            path.and_then(|resource| resource.filename())
+                .is_some_and(|pin| filename_variant(pin) == "Bootloader")
+        })
+    }
+
+    fn image_pins(&self) -> [(Option<&super::Resource>, bool); 4] {
+        [
+            (self.firmware.as_ref(), false),
+            (self.esb_ota_firmware.as_ref(), false),
+            (self.ota_firmware.as_ref(), false),
+            (self.esb_ota_mcuboot_firmware.as_ref(), true),
+        ]
+    }
+}
+
 impl Catalog {
     pub fn match_filename(&self, name: &str) -> Vec<FirmwareHint> {
         let filename = name.rsplit(['/', '\\']).next().unwrap_or(name);
         let variant = filename_variant(filename);
         let mut hints = Vec::new();
         for preset in self.presets() {
-            if matches_bootloader(preset, filename)
-                || preset.bootloader.as_ref().is_some_and(|resource| {
-                    resource
-                        .filename()
-                        .is_some_and(|pin| matches_exact_pin(pin, filename))
-                })
-            {
+            if preset.matches_updater(filename) {
                 append_bootloader_hints(preset, &mut hints);
                 // Separately configured applications can be ambiguous with a custom pin.
             }
             for target in &preset.targets {
                 let board_target = canonical_board(target.name.as_deref().unwrap_or(&preset.key));
-                for (path, mcuboot) in [
-                    (target.firmware.as_ref(), false),
-                    (target.esb_ota_firmware.as_ref(), false),
-                    (target.ota_firmware.as_ref(), false),
-                    (target.esb_ota_mcuboot_firmware.as_ref(), true),
-                ] {
+                for (path, mcuboot) in target.image_pins() {
                     if path.is_some_and(|resource| {
                         resource
                             .filename()
                             .is_some_and(|pin| matches_resource_pin(pin, filename, variant))
                     }) {
-                        let bootloader = variant == "Bootloader";
-                        let hint = FirmwareHint {
-                            board_target: board_target.clone(),
-                            kind: if bootloader {
-                                None
-                            } else {
-                                target.esb_ota_kind
-                            },
-                            variant: variant.into(),
-                            mcuboot: mcuboot && !bootloader,
-                            bootloader,
+                        let hint = if variant == "Bootloader" {
+                            bootloader_hint(
+                                preset
+                                    .bootloader_board
+                                    .as_deref()
+                                    .map_or_else(|| board_target.clone(), str::to_ascii_lowercase),
+                            )
+                        } else {
+                            FirmwareHint {
+                                board_target: board_target.clone(),
+                                kind: target.esb_ota_kind,
+                                variant: variant.into(),
+                                mcuboot,
+                                bootloader: false,
+                            }
                         };
                         if !hints.contains(&hint) {
                             hints.push(hint);
@@ -129,30 +164,44 @@ impl Catalog {
 
     /// Matches a CI container's exact configured board token, not an image filename.
     pub(crate) fn match_bootloader_board(&self, board: &str) -> Vec<FirmwareHint> {
-        let mut hints = Vec::new();
-        for preset in self.presets() {
-            if preset.bootloader_board.as_deref() == Some(board) {
-                append_bootloader_hints(preset, &mut hints);
-            }
+        if self
+            .presets()
+            .any(|preset| preset.bootloader_board.as_deref() == Some(board))
+        {
+            vec![bootloader_hint(board.to_ascii_lowercase())]
+        } else {
+            Vec::new()
         }
-        hints
+    }
+}
+
+fn bootloader_hint(board_target: String) -> FirmwareHint {
+    FirmwareHint {
+        board_target,
+        kind: None,
+        variant: "Bootloader".into(),
+        mcuboot: false,
+        bootloader: true,
     }
 }
 
 fn append_bootloader_hints(preset: &FlashPreset, hints: &mut Vec<FirmwareHint>) {
+    if let Some(board) = &preset.bootloader_board {
+        if !hints
+            .iter()
+            .any(|hint| hint.bootloader && hint.board_target.eq_ignore_ascii_case(board))
+        {
+            hints.push(bootloader_hint(board.to_ascii_lowercase()));
+        }
+        return;
+    }
     let boards = preset
         .targets
         .iter()
         .map(|target| target.name.as_deref().unwrap_or(&preset.key))
         .chain(preset.targets.is_empty().then_some(preset.key.as_str()));
     for board_target in boards {
-        let hint = FirmwareHint {
-            board_target: canonical_board(board_target),
-            kind: None,
-            variant: "Bootloader".into(),
-            mcuboot: false,
-            bootloader: true,
-        };
+        let hint = bootloader_hint(canonical_board(board_target));
         if !hints.contains(&hint) {
             hints.push(hint);
         }

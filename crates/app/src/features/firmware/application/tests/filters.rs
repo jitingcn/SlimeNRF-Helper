@@ -111,7 +111,7 @@ fn legacy_firmware_field_exposes_bootloader_upgrade_only_in_bootloader_category(
                     std::iter::empty(),
                     false,
                     ConfirmationPolicy::Standard,
-                ) && uf2_preset_matches(preset, &hints)
+                ) && uf2_preset_matches(preset, name, &hints)
             })
             .count()
     };
@@ -148,10 +148,10 @@ fn uf2_bootloader_category_keeps_board_scope_and_is_forbidden_in_ota() {
     let catalog = crate::features::firmware::board_catalog::Catalog::load(&config).unwrap();
     let preset = catalog.preset_for_volume("NICENANO", None).unwrap();
     let hints = catalog.match_filename("maintenance.uf2");
-    assert!(uf2_preset_matches(preset, &hints));
+    assert!(uf2_preset_matches(preset, "maintenance.uf2", &hints));
     let mut wrong = hints.clone();
     wrong[0].board_target = "other-board".into();
-    assert!(!uf2_preset_matches(preset, &wrong));
+    assert!(!uf2_preset_matches(preset, "maintenance.uf2", &wrong));
     assert!(firmware_page_matches(
         Mode::Uf2,
         ImageCategory::Bootloader,
@@ -224,11 +224,11 @@ fn bootloader_versions_keep_exact_board_and_nosd_profile_filters() {
     .unwrap();
     let catalog = crate::features::firmware::board_catalog::Catalog::load(&config).unwrap();
     let preset = catalog.preset_for_volume("BOARD", None).unwrap();
-    let target_filter = [("exact_board/nrf52840/spi".into(), None)];
+    let target_filter = [("exact_board".into(), None)];
     for version in ["0.11.0-35-g5ba26d0", "0.12.0-slimenrf", "g5ba26d0-dirty"] {
         let name = format!("update-exact_board_bootloader-{version}_nosd.uf2");
         let hints = catalog.match_filename(&name);
-        assert!(uf2_preset_matches(preset, &hints), "{name}");
+        assert!(uf2_preset_matches(preset, &name, &hints), "{name}");
         assert!(firmware_filter_matches(
             &hints,
             "Bootloader",
@@ -263,7 +263,7 @@ fn bootloader_versions_keep_exact_board_and_nosd_profile_filters() {
         "update-exact_board_bootloader-0.12.0_nosd.zip",
     ] {
         let hints = catalog.match_filename(name);
-        assert!(!uf2_preset_matches(preset, &hints), "{name}");
+        assert!(!uf2_preset_matches(preset, name, &hints), "{name}");
         assert!(!firmware_filter_matches(
             &hints,
             "Bootloader",

@@ -20,7 +20,7 @@ fn explicit_updater_board_works_without_any_local_resource() {
         let filename = format!("update-slimenrf_board_nrf52833_bootloader-{version}_nosd.uf2");
         let hints = catalog.match_filename(&filename);
         assert_eq!(hints.len(), 1, "{filename}");
-        assert_eq!(hints[0].board_target, "physical-board");
+        assert_eq!(hints[0].board_target, "slimenrf_board_nrf52833");
         assert!(hints[0].bootloader && hints[0].kind.is_none());
     }
     for filename in [
@@ -218,8 +218,9 @@ fn browser_download_suffix_preserves_alias_identity_and_pins() {
         "update-board_bootloader-0.11.1_nosd (2).uf2",
     ] {
         let hints = catalog.match_filename(filename);
-        assert_eq!(hints.len(), 3, "{filename}: {hints:?}");
-        assert!(hints.iter().all(|hint| hint.bootloader));
+        assert_eq!(hints.len(), 1, "{filename}: {hints:?}");
+        assert_eq!(hints[0].board_target, "board");
+        assert!(hints[0].bootloader);
     }
     for filename in [
         "Custom_nrf52840_SPI_Receiver_DataCollect_CDC (2).hex",
@@ -340,7 +341,7 @@ fn copy_decorations_match_application_pins_aliases_upstream_and_bootloaders() {
             (
                 "update-board_nrf52833_bootloader-0.12.0_nosd",
                 "UF2",
-                "canonical",
+                "board_nrf52833",
                 None,
                 "Bootloader",
                 false,
@@ -1025,16 +1026,13 @@ fn current_fox_identities_resolve_exact_standard_defaults_and_roles() {
 #[test]
 fn current_fox_updaters_match_exact_boards_independently_of_version() {
     let catalog = Catalog::load_embedded().unwrap();
-    for (board, token) in [
-        ("foxsnacklitev3_uf2/nrf52840", "foxsnackv3_nrf52840"),
-        ("foxdongleneo_uf2/nrf52840", "foxdongleneo_nrf52840"),
-    ] {
+    for token in ["foxsnackv3_nrf52840", "foxdongleneo_nrf52840"] {
         // Synthetic future names exercise matching, not released-updater availability.
         for version in ["0.12.0", "0.12.1-slimenrf-2-gabc123-dirty", "main"] {
             let filename = format!("update-{token}_bootloader-{version}_nosd.uf2");
             let hints = catalog.match_filename(&filename);
             assert_eq!(hints.len(), 1, "{filename}");
-            assert_eq!(hints[0].board_target, board);
+            assert_eq!(hints[0].board_target, token);
             assert!(hints[0].bootloader && !hints[0].mcuboot);
             assert!(hints[0].kind.is_none());
         }
@@ -1051,7 +1049,7 @@ fn current_fox_updaters_match_exact_boards_independently_of_version() {
     }
     let older = catalog.match_filename("update-foxsnacklitev2_nrf52840_bootloader-0.12.0_nosd.uf2");
     assert_eq!(older.len(), 1);
-    assert_eq!(older[0].board_target, "foxsnacklite_uf2/nrf52840");
+    assert_eq!(older[0].board_target, "foxsnacklitev2_nrf52840");
     for filename in [
         "update-foxsnackv3_nrf52833_bootloader-0.12.0_nosd.uf2",
         "update-foxdongleneo_nrf52833_bootloader-0.12.0_nosd.uf2",

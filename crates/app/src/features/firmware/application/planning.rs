@@ -197,7 +197,7 @@ fn uf2_compatibility<'a>(
         if image
             .hints
             .iter()
-            .any(|hint| !uf2_preset_matches(preset, std::slice::from_ref(hint)))
+            .any(|hint| !uf2_preset_matches(preset, &image.name, std::slice::from_ref(hint)))
         {
             return Compatibility::Mismatch;
         }
@@ -433,7 +433,7 @@ pub(super) fn plan_uf2_action(
                     .ok_or_else(|| tr("firmware.error.bootloader_identity_required"))?;
                 if policy == ConfirmationPolicy::Standard
                     && !hints.is_empty()
-                    && !uf2_preset_matches(preset, hints)
+                    && !uf2_preset_matches(preset, &image.name, hints)
                 {
                     return Err(tr("firmware.error.bootloader_board_mismatch"));
                 }
@@ -456,7 +456,8 @@ pub(super) fn plan_uf2_action(
                     let preset = catalog.and_then(|catalog| {
                         catalog.preset_for_volume(&volume.label, volume.board_id.as_deref())
                     });
-                    if preset.is_some_and(|preset| !uf2_preset_matches(preset, hints)) {
+                    if preset.is_some_and(|preset| !uf2_preset_matches(preset, &image.name, hints))
+                    {
                         return Err(tr("firmware.error.board_role_mismatch"));
                     }
                     if preset.is_none() && !image.local {

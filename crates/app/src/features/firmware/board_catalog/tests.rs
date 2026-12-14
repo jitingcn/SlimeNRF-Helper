@@ -514,9 +514,10 @@ fn bootloader_ci_board_hints_share_filename_semantics_without_global_bare_name_m
             "IMPLICIT":{"bootloader":"update-implicit_bootloader-0.11.1_nosd.uf2","targets":[]}
         }}"#;
     let catalog = Catalog::from_bytes(raw, Path::new(".")).unwrap();
-    for (board, count) in [("board", 2), ("bootonly", 1)] {
+    for board in ["board", "bootonly"] {
         let hints = catalog.match_bootloader_board(board);
-        assert_eq!(hints.len(), count, "{board}");
+        assert_eq!(hints.len(), 1, "{board}");
+        assert_eq!(hints[0].board_target, board);
         assert_eq!(
             hints,
             catalog.match_filename(&format!("update-{board}_bootloader-main_nosd.uf2")),

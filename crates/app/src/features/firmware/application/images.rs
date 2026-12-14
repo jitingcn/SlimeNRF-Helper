@@ -139,8 +139,12 @@ pub(super) fn firmware_filter_matches(
         && (!matched_only
             || hints.iter().any(|hint| {
                 targets.iter().any(|(board, kind)| {
-                    *board == board_catalog::canonical_board(&hint.board_target)
-                        && (hint.bootloader || kind.is_none() || *kind == hint.kind)
+                    if hint.bootloader {
+                        board.eq_ignore_ascii_case(&hint.board_target)
+                    } else {
+                        *board == board_catalog::canonical_board(&hint.board_target)
+                            && (kind.is_none() || *kind == hint.kind)
+                    }
                 })
             }))
 }
@@ -268,9 +272,22 @@ pub(super) fn firmware_page_matches<'a>(
 
 pub(super) fn uf2_preset_matches(
     preset: &board_catalog::FlashPreset,
+    name: &str,
     hints: &[board_catalog::FirmwareHint],
 ) -> bool {
     hints.iter().any(|hint| {
+        if hint.bootloader {
+            if hint.kind.is_some()
+                || hint.mcuboot
+                || hint.variant != "Bootloader"
+                || !preset.matches_bootloader_name(name)
+            {
+                return false;
+            }
+            if let Some(board) = &preset.bootloader_board {
+                return board.eq_ignore_ascii_case(&hint.board_target);
+            }
+        }
         let board = board_catalog::canonical_board(&hint.board_target);
         (hint.bootloader && board == board_catalog::canonical_board(&preset.key))
             || preset.targets.iter().any(|target| {
@@ -544,19 +561,30 @@ impl Workbench {
                         if let Some(preset) =
                             catalog.preset_for_volume(&volume.label, volume.board_id.as_deref())
                         {
-                            if preset.targets.is_empty()
-                                && self.flash.category == ImageCategory::Bootloader
-                            {
-                                targets.push((board_catalog::canonical_board(&preset.key), None));
+                            if self.flash.category == ImageCategory::Bootloader {
+                                if let Some(board) = &preset.bootloader_board {
+                                    targets.push((board.to_ascii_lowercase(), None));
+                                    continue;
+                                }
+                                if preset.targets.is_empty() {
+                                    targets
+                                        .push((board_catalog::canonical_board(&preset.key), None));
+                                }
                             }
-                            targets.extend(preset.targets.iter().map(|target| {
-                                (
+                            for target in &preset.targets {
+                                if self.flash.category == ImageCategory::Bootloader
+                                    && preset.bootloader.is_none()
+                                    && !target.has_bootloader_pin()
+                                {
+                                    continue;
+                                }
+                                targets.push((
                                     board_catalog::canonical_board(
                                         target.name.as_deref().unwrap_or(&preset.key),
                                     ),
                                     target.esb_ota_kind,
-                                )
-                            }));
+                                ));
+                            }
                         }
                     }
                 }
