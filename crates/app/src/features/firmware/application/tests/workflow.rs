@@ -1094,10 +1094,14 @@ fn uf2_review_stays_beside_long_promicro_choices(cx: &mut gpui_kit::TestAppConte
     let (_directory, mut volume) = uf2_volume("nRF52840-SlimeNRFTracker-ProMicro");
     volume.label = "SLIMENRFTRK".into();
     #[cfg(windows)]
-    assert_eq!(
-        crate::application::flash::uf2_drive_path(std::path::Path::new(r"\\?\D:\")),
-        std::path::Path::new(r"D:\")
-    );
+    for letter in 'A'..='Z' {
+        let drive = format!(r"{letter}:\");
+        let mount = format!(r"\\?\{drive}");
+        assert_eq!(
+            crate::application::flash::uf2_drive_path(std::path::Path::new(&mount)),
+            std::path::Path::new(&drive)
+        );
+    }
     let drive = format!("uf2-target-{}", volume.identity);
     let catalog = Catalog::load_embedded().unwrap();
     let mut image = uf2_test_image(false);
