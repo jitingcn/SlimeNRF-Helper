@@ -332,7 +332,7 @@ fn wireless_back_preserves_group_intent_and_revokes_authorization() {
     state.review = Some(Action::EsbGroups(plan_ota_groups(&state).unwrap()));
     state.ota_step = OtaStep::Confirm;
     state.acknowledged = true;
-    state.auto_requested = true;
+    state.risk_acknowledged = true;
     for expected in [OtaStep::Mapping, OtaStep::Firmware, OtaStep::Devices] {
         state.ota_back();
         assert_eq!(state.ota_step, expected);
@@ -342,7 +342,7 @@ fn wireless_back_preserves_group_intent_and_revokes_authorization() {
         assert_eq!(state.assignments.len(), 2);
         assert!(state.review.is_none());
         assert!(!state.acknowledged);
-        assert!(!state.auto_requested);
+        assert!(!state.risk_acknowledged);
     }
 }
 
@@ -390,7 +390,7 @@ fn named_firmware_workflow_update_retreats_without_rendering_and_never_auto_adva
             offline_workbench(window, cx, crate::sessions::SessionManager::new(), executor);
         this.active_page = FeaturePage::Ota;
         this.flash = confirmed_ota_state();
-        this.flash.auto_requested = true;
+        this.flash.risk_acknowledged = true;
         this
     });
     cx.run_until_parked();
@@ -404,7 +404,7 @@ fn named_firmware_workflow_update_retreats_without_rendering_and_never_auto_adva
             assert_eq!(this.flash.ota_step, step);
             assert!(this.flash.review.is_none());
             assert!(!this.flash.acknowledged);
-            assert!(!this.flash.auto_requested);
+            assert!(!this.flash.risk_acknowledged);
         });
         assert_eq!(notifications.get(), count);
         cx.run_until_parked();
@@ -426,7 +426,7 @@ fn named_firmware_workflow_update_retreats_without_rendering_and_never_auto_adva
         assert_eq!(this.flash.ota_step, OtaStep::Confirm);
         assert!(this.flash.review.is_some());
         assert!(this.flash.acknowledged);
-        assert!(this.flash.auto_requested);
+        assert!(this.flash.risk_acknowledged);
     });
 
     notifications.set(0);
@@ -1077,6 +1077,100 @@ fn unknown_local_bootloader_review_requires_fresh_single_use_acknowledgment(
         }
     })
     .expect("exercise confirmation and revocation without starting device work");
+}
+
+#[gpui_kit::test]
+fn uf2_review_stays_beside_long_promicro_choices(cx: &mut gpui_kit::TestAppContext) {
+    use super::planning::{uf2_test_image, uf2_volume};
+    use crate::application::{FeaturePage, flash::ImageDestination};
+    use crate::features::firmware::board_catalog::Catalog;
+    use gpui_kit::{
+        AppContext as _, Bounds, WindowBounds, WindowOptions, px, size, test::TestWindowExt as _,
+    };
+
+    let runtime = crate::app_runtime::AppRuntime::new().unwrap();
+    let _ui_session = crate::test_support::UiTestSession::new(cx);
+    let executor = runtime.executor();
+    let (_directory, mut volume) = uf2_volume("nRF52840-SlimeNRFTracker-ProMicro");
+    volume.label = "SLIMENRFTRK".into();
+    #[cfg(windows)]
+    assert_eq!(
+        crate::application::flash::uf2_drive_path(std::path::Path::new(r"\\?\D:\")),
+        std::path::Path::new(r"D:\")
+    );
+    let drive = format!("uf2-target-{}", volume.identity);
+    let catalog = Catalog::load_embedded().unwrap();
+    let mut image = uf2_test_image(false);
+    image.name = "SlimeNRF_ProMicro_Tracker_SPI.uf2".into();
+    let (window, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1100.), px(760.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut this = crate::application::test_support::offline_workbench(
+                        window,
+                        cx,
+                        crate::sessions::SessionManager::new(),
+                        executor,
+                    );
+                    this.active_page = FeaturePage::Uf2;
+                    this.flash.catalog = Some(catalog);
+                    this.flash.catalog_loaded = true;
+                    this.flash.selected_volumes.insert(volume.identity.clone());
+                    this.flash.apply_volumes(vec![volume]);
+                    this.flash
+                        .apply_images(ImageDestination::Global, vec![image]);
+                    this
+                })
+            },
+        )
+        .unwrap()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let chooser = window.find("flash-local").bounds();
+        let review = window.find("flash-review").bounds();
+        assert!(review.right() <= chooser.left() && review.bottom() <= px(760.));
+        assert!(review.bottom() <= window.find("serial-dfu-refresh").bounds().top());
+        window.click("flash-review", cx);
+        let confirm = window.find("firmware-confirm");
+        assert!(
+            confirm.bounds().right() <= chooser.left() && confirm.bounds().bottom() <= px(760.)
+        );
+        assert_eq!(confirm.disabled(), Some(true));
+        window.click("firmware-ack", cx);
+        assert_ne!(window.find("firmware-confirm").disabled(), Some(true));
+        window.click("firmware-dismiss", cx);
+        assert!(window.try_find("firmware-confirm").is_none());
+        assert!(workbench.read(cx).flash.pending.is_none());
+
+        window.click("flash-review", cx);
+        assert_eq!(window.find("firmware-confirm").disabled(), Some(true));
+        window.click("firmware-ack", cx);
+        window.click("firmware-confirm", cx);
+        workbench.update(cx, |this, cx| {
+            let Some(Action::Uf2(volumes, _, _)) = this.flash.pending.take() else {
+                panic!("confirmation must submit the copy without another action");
+            };
+            assert_eq!(volumes.len(), 1);
+            assert_eq!(volumes[0].identity, this.flash.volumes[0].identity);
+            this.flash.apply_volumes(volumes);
+            assert!(this.flash.take_confirmed_action().is_none());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click(drive, cx);
+        assert!(workbench.read(cx).flash.selected_volumes.is_empty());
+        assert!(workbench.read(cx).flash.pending.is_none());
+    })
+    .unwrap();
 }
 
 struct FirmwareStartHarness {

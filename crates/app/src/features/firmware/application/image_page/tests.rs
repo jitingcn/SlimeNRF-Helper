@@ -21,6 +21,7 @@ enum Chooser {
     Groups,
     Images,
     Sources,
+    Uf2,
 }
 
 struct ChooserHarness {
@@ -57,6 +58,11 @@ impl Render for ChooserHarness {
                     }
                 }
                 Chooser::Sources => panel = panel.child(this.flash_source_picker(cx)),
+                Chooser::Uf2 => {
+                    panel = panel
+                        .child(this.flash_image_categories(cx))
+                        .child(this.flash_source_picker(cx));
+                }
             }
             panel
         })
@@ -374,6 +380,60 @@ fn firmware_sources_accept_tab_enter_and_space_without_resetting_busy_state(
         ));
         assert!(this.flash.job.is_none());
     });
+}
+
+#[gpui_kit::test]
+fn uf2_category_buttons_separate_presets_with_either_confirmation_policy(cx: &mut TestAppContext) {
+    use crate::features::firmware::{board_catalog::Catalog, uf2};
+
+    let _ui_session = crate::test_support::UiTestSession::new(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("slimenrf-helper.yaml");
+    std::fs::write(
+        &config,
+        br#"{"schema_version":1,"firmware_root":".","board_targets":{
+            "shared":{"bootloader":"maintenance.uf2","bootloader_mcu":"nrf52840",
+                "targets":[{"name":"Tracker","firmware":"tracker.uf2"}]}
+        }}"#,
+    )
+    .unwrap();
+    std::fs::write(directory.path().join("INFO_UF2.TXT"), "Board-ID: shared\n").unwrap();
+    let volume = uf2::inspect_volume(directory.path(), "INFO_UF2.TXT").unwrap();
+    let fixture = Fixture::new(
+        cx,
+        Chooser::Uf2,
+        FlashState {
+            catalog: Some(Catalog::load(&config).unwrap()),
+            catalog_loaded: true,
+            selected_volumes: [volume.identity.clone()].into(),
+            volumes: vec![volume],
+            ..FlashState::default()
+        },
+    );
+    for minimal in [false, true] {
+        fixture.workbench.update(cx, |this, cx| {
+            this.preferences.minimal_firmware_confirmation = minimal;
+            this.flash.set_confirmation_policy(minimal);
+            cx.notify();
+        });
+        cx.update_window(fixture.window, |_, window, cx| {
+            window.render_frame(cx);
+            for index in [0usize, 1, 0] {
+                window.click(("firmware-category", index), cx);
+                let buttons = window.find_all_by_role(Role::Button);
+                let offered = |filename: &str| {
+                    buttons.iter().any(|button| {
+                        button
+                            .label()
+                            .is_some_and(|label| label.starts_with(filename))
+                    })
+                };
+                assert_eq!(offered("tracker.uf2"), index == 0, "minimal: {minimal}");
+                assert_eq!(offered("maintenance.uf2"), index == 1, "minimal: {minimal}");
+            }
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]

@@ -60,6 +60,10 @@ mod remote;
 mod selection;
 #[path = "application/serial_entry.rs"]
 mod serial_entry;
+#[path = "application/uf2_batch.rs"]
+mod uf2_batch;
+#[path = "application/uf2_batch_view.rs"]
+mod uf2_batch_view;
 #[path = "application/wired_targets.rs"]
 mod wired_targets;
 #[path = "application/wireless_targets.rs"]
@@ -83,6 +87,17 @@ use selection::{
     selected_tracker_is_known_offline,
 };
 use workflow::{OtaPresentation, OtaStep, TrackerSection, tracker_section};
+
+fn uf2_drive_path(mount: &std::path::Path) -> &std::path::Path {
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = mount.components().next()
+        && matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_))
+        && let Some(path) = mount.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
+    {
+        return std::path::Path::new(path);
+    }
+    mount
+}
 
 fn firmware_variant_label(variant: &str) -> std::borrow::Cow<'_, str> {
     match variant {
@@ -407,6 +422,8 @@ pub(super) struct FlashState {
     refresh_after_job: bool,
     pending: Option<Action>,
     review: Option<Action>,
+    batch_review: bool,
+    uf2_batch: Option<uf2_batch::Uf2Batch>,
     confirmation_policy: ConfirmationPolicy,
     review_policy: ConfirmationPolicy,
     review_compatibility: Compatibility,
@@ -475,10 +492,7 @@ pub(super) struct FlashState {
     result_success: &'static str,
     result_notes: HashMap<String, String>,
     acknowledged: bool,
-    auto: bool,
-    auto_requested: bool,
     last_progress: Option<Progress>,
-    auto_seen: BTreeSet<String>,
     next_scan: Instant,
     chooser: Option<Task<()>>,
     // Frozen at job/chooser start; navigating to Settings must not hide BLE work.
@@ -494,6 +508,8 @@ impl Default for FlashState {
             refresh_after_job: false,
             pending: None,
             review: None,
+            batch_review: false,
+            uf2_batch: None,
             confirmation_policy: ConfirmationPolicy::Standard,
             review_policy: ConfirmationPolicy::Standard,
             review_compatibility: Compatibility::Unknown,
@@ -562,10 +578,7 @@ impl Default for FlashState {
             result_success: "firmware.result.operation_completed",
             result_notes: HashMap::new(),
             acknowledged: false,
-            auto: false,
-            auto_requested: false,
             last_progress: None,
-            auto_seen: BTreeSet::new(),
             next_scan: Instant::now(),
             chooser: None,
             ble_activity: false,
@@ -761,19 +774,26 @@ impl FlashState {
         state
     }
 
+    fn clear_review(&mut self) {
+        self.review = None;
+        self.batch_review = false;
+        self.acknowledged = false;
+        self.risk_acknowledged = false;
+    }
+
     pub(in crate::application) fn set_confirmation_policy(&mut self, minimal: bool) {
         let policy = ConfirmationPolicy::from_preference(minimal);
         if self.confirmation_policy != policy {
             self.confirmation_policy = policy;
-            self.review = None;
-            self.acknowledged = false;
-            self.risk_acknowledged = false;
-            self.auto_requested = false;
+            self.clear_review();
             self.clear_remote();
         }
     }
 
     fn set_error(&mut self, mode: Mode, error: String) {
+        if mode == Mode::Uf2 {
+            self.stop_uf2_batch();
+        }
         self.error_origin = mode;
         self.error = Some(error);
     }
@@ -787,7 +807,7 @@ impl FlashState {
     }
 
     fn cancel_activity(&mut self) {
-        self.auto = false;
+        self.stop_uf2_batch();
         if self.ota_batch_inflight {
             self.ota_batch_cancelled = true;
         }
@@ -801,12 +821,10 @@ impl FlashState {
     }
 
     pub(super) fn navigation_changed(&mut self) {
+        self.stop_uf2_batch();
         self.remote_download_generation += 1;
         self.serial_dfu.warning = None;
-        self.review = None;
-        self.acknowledged = false;
-        self.auto = false;
-        self.auto_requested = false;
+        self.clear_review();
     }
 
     pub(super) fn blocks_receiver(&self, key: &str) -> bool {
@@ -823,6 +841,10 @@ impl FlashState {
     }
 
     pub(super) fn busy(&self) -> bool {
+        self.uf2_batch.is_some() || self.work_in_flight()
+    }
+
+    fn work_in_flight(&self) -> bool {
         self.job.is_some()
             || self.pending.is_some()
             || self.chooser.is_some()
@@ -848,14 +870,12 @@ impl FlashState {
 
     fn transition_mode(&mut self, mode: Mode) {
         if self.mode != mode {
+            self.stop_uf2_batch();
             self.remote_download_generation += 1;
         }
         self.mode = mode;
         self.serial_dfu.warning = None;
-        self.review = None;
-        self.acknowledged = false;
-        self.auto = false;
-        self.auto_requested = false;
+        self.clear_review();
     }
 
     fn effective_mode(&self, page: FeaturePage, advanced_features: bool) -> Mode {
@@ -964,9 +984,9 @@ impl Workbench {
         label: SharedString,
         path: &Resource,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         if path.is_intentionally_omitted() {
-            return div().into_any_element();
+            return None;
         }
         let name = path.filename().unwrap_or_default();
         let hints = self
@@ -976,54 +996,65 @@ impl Workbench {
             .map(|catalog| catalog.match_filename(name))
             .unwrap_or_default();
         if !self.candidate_allowed(name, &hints, false) {
-            return div().into_any_element();
+            return None;
         }
         let filename: SharedString = name.to_owned().into();
         let accessible_label: SharedString = format!("{name} · {label}").into();
+        let selected = self
+            .flash
+            .image
+            .as_ref()
+            .and_then(|image| image.resource.as_deref())
+            == Some(path);
         let path = path.to_owned();
-        Button::new(id)
-            .small()
-            .h_auto()
-            .py_2()
-            .w_full()
-            .min_w_0()
-            .whitespace_normal()
-            .tooltip(accessible_label.clone())
-            .accessibility_label(accessible_label)
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .h_auto()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .text_left()
-                    .whitespace_normal()
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_sm()
-                            .child(filename),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(label),
-                    ),
-            )
-            .disabled(self.flash.busy())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.load_configured_image(path.clone());
-                cx.notify();
-            }))
-            .into_any_element()
+        Some(
+            Button::new(id)
+                .when(self.flash_mode() == Mode::Uf2, |button| {
+                    context_button(button, selected, cx)
+                })
+                .small()
+                .h_auto()
+                .py_2()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .tooltip(accessible_label.clone())
+                .accessibility_label(accessible_label)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .h_auto()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_left()
+                        .whitespace_normal()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_sm()
+                                .child(filename),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(label),
+                        ),
+                )
+                .disabled(self.flash.busy())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.load_configured_image(path.clone());
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
     }
 }
 

@@ -85,10 +85,9 @@ impl FlashState {
     pub(in crate::application) fn stop_for_shutdown(
         &mut self,
     ) -> ([Option<Job<Payload>>; 2], Option<Job<Image>>) {
-        self.auto = false;
-        self.auto_requested = false;
         self.pending = None;
-        self.review = None;
+        self.clear_review();
+        self.stop_uf2_batch();
         self.chooser = None;
         let jobs = [self.job.take(), self.volume_scan.take()];
         for job in jobs.iter().flatten() {
@@ -139,7 +138,7 @@ impl Workbench {
         + Send
         + 'static,
     ) {
-        if self.shutting_down || self.flash.busy() {
+        if self.shutting_down || self.flash.work_in_flight() {
             return;
         }
         self.flash.activity_origin = mode;
@@ -190,7 +189,7 @@ impl Workbench {
     }
 
     pub(super) fn scan_flash_volumes(&mut self) {
-        if self.shutting_down || self.flash.volume_scan.is_some() || self.flash.busy() {
+        if self.shutting_down || self.flash.volume_scan.is_some() || self.flash.work_in_flight() {
             return;
         }
         self.flash.next_scan = Instant::now() + Duration::from_secs(3);
@@ -212,9 +211,28 @@ impl Workbench {
     }
 
     pub(super) fn reserve_flash_action(&mut self, action: Action) {
-        if self.shutting_down || self.flash.busy() {
+        if !self.shutting_down && !self.flash.busy() {
+            self.reserve_ready_flash_action(action);
+        }
+    }
+
+    pub(super) fn apply_uf2_scan(&mut self, volumes: Vec<uf2::Uf2Volume>) {
+        self.flash.apply_volumes(volumes);
+        if self.flash.uf2_batch.is_none() || self.shutting_down || self.flash.work_in_flight() {
             return;
         }
+        if self.active_page != FeaturePage::Uf2 || self.flash_mode() != Mode::Uf2 {
+            self.flash.stop_uf2_batch();
+            return;
+        }
+        match self.flash.next_batch_action() {
+            Ok(Some(action)) => self.reserve_ready_flash_action(action),
+            Ok(None) => {}
+            Err(error) => self.flash.set_error(Mode::Uf2, error),
+        }
+    }
+
+    fn reserve_ready_flash_action(&mut self, action: Action) {
         if matches!(action, Action::Ble(..)) && !self.preferences.advanced_features {
             return;
         }
@@ -558,7 +576,7 @@ impl Workbench {
         if let Some(result) = self.flash.volume_scan.as_mut().and_then(Job::poll) {
             self.flash.volume_scan = None;
             match result {
-                Ok(Payload::Volumes(volumes)) => self.flash.apply_volumes(volumes),
+                Ok(Payload::Volumes(volumes)) => self.apply_uf2_scan(volumes),
                 Err(error) => self.flash.set_error(Mode::Uf2, error),
                 _ => unreachable!(),
             }
@@ -573,56 +591,15 @@ impl Workbench {
                 Instant::now() + Duration::from_secs_f64(interval.clamp(1., 60.));
             changed = true;
         }
-        let periodic_scan = (self.active_page == FeaturePage::Uf2 || self.flash.auto)
+        let periodic_scan = self.active_page == FeaturePage::Uf2
             && self.flash.catalog_loaded
             && Instant::now() >= self.flash.next_scan;
         if (periodic_scan || self.flash.refresh_after_job)
-            && !self.flash.busy()
+            && !self.flash.work_in_flight()
             && self.flash.volume_scan.is_none()
         {
             self.scan_flash_volumes();
             self.flash.refresh_after_job = false;
-        }
-        if self.flash.auto
-            && !self.flash.busy()
-            && self.flash.review.is_none()
-            && self.flash.volume_scan.is_none()
-            && let Some(image) = self.flash.image.clone()
-        {
-            let volumes: Vec<_> = self
-                .flash
-                .volumes
-                .iter()
-                .filter(|volume| {
-                    self.flash.selected_volumes.contains(&volume.identity)
-                        && !self
-                            .flash
-                            .auto_seen
-                            .contains(&format!("{}:{}", volume.identity, image.digest))
-                })
-                .cloned()
-                .collect();
-            if !volumes.is_empty() {
-                for volume in &volumes {
-                    self.flash
-                        .auto_seen
-                        .insert(format!("{}:{}", volume.identity, image.digest));
-                }
-                match planning::plan_uf2_action(
-                    self.flash.catalog.as_ref(),
-                    self.flash.category,
-                    volumes,
-                    image,
-                    ConfirmationPolicy::Standard,
-                ) {
-                    Ok(mut action) => {
-                        action.approve(firmware_update::CompatibilityApproval::Standard);
-                        self.reserve_flash_action(action);
-                    }
-                    Err(error) => self.flash.set_activity_error(error),
-                }
-                changed = true;
-            }
         }
         changed |= self.poll_esb_queries(Instant::now());
         if self.flash.esb_auto_query.active && self.flash.review.is_none() {

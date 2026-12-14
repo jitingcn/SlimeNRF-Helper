@@ -1007,6 +1007,43 @@ fn optional_ota_policy_keeps_content_and_physical_guards() {
 }
 
 #[test]
+fn uf2_category_switch_drops_the_selection_and_rejects_wrong_category_auto_selection() {
+    use crate::application::flash::{ImageCategory, ImageDestination, Mode};
+    use crate::features::firmware::source::BootloaderNamePolicy;
+
+    for minimal in [false, true] {
+        let mut state = FlashState {
+            catalog: Some(uf2_catalog()),
+            ..FlashState::from_confirmation_preference(minimal)
+        };
+        for (category, next) in [
+            (ImageCategory::Application, ImageCategory::Bootloader),
+            (ImageCategory::Bootloader, ImageCategory::Application),
+        ] {
+            let mut image = uf2_test_image(category == ImageCategory::Bootloader);
+            image.name = match category {
+                ImageCategory::Application => "SlimeNRF_ProMicro_Chrysalis_Tracker.uf2".into(),
+                ImageCategory::Bootloader => "update-known_bootloader-main_nosd.uf2".into(),
+            };
+            image.local = false;
+            if minimal {
+                image.acquisition_policy = BootloaderNamePolicy::AllowUnclassified;
+            }
+            state.apply_images(ImageDestination::Global, vec![image.clone()]);
+            state.select_category(category);
+            assert!(state.displayed_image(Mode::Uf2).is_some());
+            state.risk_acknowledged = true;
+            state.select_category(next);
+            assert!(state.displayed_image(Mode::Uf2).is_none());
+            assert!(state.images.is_empty());
+            assert!(!state.risk_acknowledged);
+            state.apply_images(ImageDestination::Global, vec![image]);
+            assert!(state.displayed_image(Mode::Uf2).is_none());
+        }
+    }
+}
+
+#[test]
 fn bootloader_candidates_require_explicit_selection_and_valid_chip_layout() {
     use crate::application::flash::{
         Compatibility, ImageCategory, ImageDestination,

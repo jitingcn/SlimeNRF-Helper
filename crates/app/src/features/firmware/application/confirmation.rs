@@ -60,13 +60,13 @@ impl Workbench {
         if matches!(action, Action::Ble(..)) && !self.preferences.advanced_features {
             return;
         }
+        self.flash.batch_review = false;
         self.flash.review_policy =
             ConfirmationPolicy::from_preference(self.preferences.minimal_firmware_confirmation);
         self.flash.review_compatibility =
             planning::action_compatibility(&action, self.flash.catalog.as_ref());
         self.flash.risk_acknowledged = false;
         self.flash.review = Some(action);
-        self.flash.auto_requested = false;
         self.flash.acknowledged = false;
         self.flash.error = None;
     }
@@ -92,8 +92,13 @@ impl Workbench {
             return div().into_any_element();
         }
         let busy = self.flash.busy();
-        let mut page = div().flex().flex_col().gap_3();
+        let uf2 = self.flash_mode() == Mode::Uf2;
         let readiness = self.selected_flash_action();
+        let batch_available = uf2
+            && !busy
+            && readiness
+                .as_ref()
+                .is_ok_and(|action| self.flash.batch_board(action).is_some());
         let immediate = self.preferences.minimal_firmware_confirmation
             && readiness.as_ref().is_ok_and(|action| {
                 action.is_firmware_update()
@@ -102,13 +107,15 @@ impl Workbench {
             });
         let disabled_reason = if self.flash.querying() {
             Some(tr("firmware.query.reading"))
+        } else if uf2 && self.flash.selected_volumes.is_empty() {
+            Some(tr("firmware.uf2.select_first"))
         } else {
             readiness.as_ref().err().cloned()
         };
         let disabled = busy || readiness.is_err();
         let rendered_action = if immediate { readiness.ok() } else { None };
         let rendered_source_revision = self.flash.source_revision;
-        page = page.child(
+        let mut actions = div().flex().child(
             Button::new("flash-review")
                 .label(tr(if immediate {
                     "firmware.action.start_update"
@@ -147,15 +154,39 @@ impl Workbench {
                     cx.notify();
                 })),
         );
-        if let Some(reason) = disabled_reason {
-            page = page.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(reason),
-            );
+        actions = if uf2 {
+            actions
+                .flex_wrap()
+                .gap_2()
+                .child(self.uf2_batch_review_button(batch_available, cx))
+        } else {
+            actions.flex_col()
+        };
+        let guidance = disabled_reason.or_else(|| {
+            (uf2 && !busy).then(|| {
+                tr(if batch_available {
+                    "firmware.uf2.batch_help"
+                } else {
+                    "firmware.uf2.batch_invalid"
+                })
+            })
+        });
+        if let Some(reason) = guidance {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(actions)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_normal()
+                        .child(reason),
+                )
+                .into_any_element();
         }
-        page.into_any_element()
+        actions.into_any_element()
     }
 
     #[inline(never)]
@@ -163,12 +194,13 @@ impl Workbench {
         let esb = matches!(action, Action::EsbGroups(_));
         let mut panel = flash_panel(cx)
             .when(!esb, |panel| {
-                panel.child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("firmware.confirmation.title")),
-                )
+                panel.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr(
+                    if self.flash.batch_review {
+                        "firmware.uf2.batch_title"
+                    } else {
+                        "firmware.confirmation.title"
+                    },
+                )))
             })
             .child(
                 div()
@@ -190,6 +222,9 @@ impl Workbench {
                         .child(tr("firmware.confirmation.wireless_recovery")),
                 )
             });
+        if self.flash.batch_review {
+            panel = panel.child(self.uf2_batch_scope(action, cx));
+        }
         panel = panel.child(self.flash_confirmation_targets(action, cx));
         if self.flash.review_requires_risk() {
             panel = panel.child(
@@ -237,6 +272,31 @@ impl Workbench {
                 );
             }
         }
+        if self.flash.batch_review {
+            return div()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .h_full()
+                .gap_3()
+                .child(
+                    div()
+                        .id("uf2-batch-review-details")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(panel),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(self.flash_confirmation_ack(cx))
+                        .child(self.flash_confirmation_actions(cx)),
+                )
+                .into_any_element();
+        }
         if self.flash.review_requires_risk() {
             panel = panel.child(
                 Checkbox::new("firmware-risk-ack")
@@ -264,9 +324,17 @@ impl Workbench {
                     targets = targets.child(flash_target_text(format!(
                         "{} · {} · {}",
                         volume.label,
-                        volume.mount.display(),
+                        uf2_drive_path(&volume.mount).display(),
                         volume.board_id.as_deref().unwrap_or("?")
                     )));
+                }
+                if volumes.len() > 2 {
+                    return div()
+                        .id("uf2-confirmation-drives")
+                        .max_h(px(92.))
+                        .overflow_y_scroll()
+                        .child(targets)
+                        .into_any_element();
                 }
             }
             Action::Reboot(volumes) => {
@@ -274,7 +342,7 @@ impl Workbench {
                     targets = targets.child(flash_target_text(format!(
                         "{} · {}",
                         tr("firmware.action.exit_dfu"),
-                        volume.mount.display()
+                        uf2_drive_path(&volume.mount).display()
                     )));
                 }
             }
@@ -319,7 +387,11 @@ impl Workbench {
     #[inline(never)]
     fn flash_confirmation_ack(&self, cx: &mut Context<Self>) -> AnyElement {
         Checkbox::new("firmware-ack")
-            .label(tr("firmware.confirmation.acknowledge"))
+            .label(tr(if self.flash.batch_review {
+                "firmware.uf2.batch_ack"
+            } else {
+                "firmware.confirmation.acknowledge"
+            }))
             .checked(self.flash.acknowledged)
             .disabled(self.flash.busy())
             .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -332,7 +404,11 @@ impl Workbench {
     #[inline(never)]
     fn flash_confirmation_start(&self, cx: &mut Context<Self>) -> AnyElement {
         Button::new("firmware-confirm")
-            .label(tr("firmware.action.confirm_start"))
+            .label(tr(if self.flash.batch_review {
+                "firmware.uf2.batch_start"
+            } else {
+                "firmware.action.confirm_start"
+            }))
             .primary()
             .when(!cx.theme().is_dark(), |button| button.outline())
             .when(self.flash.review_requires_risk(), |button| button.danger())
@@ -341,19 +417,7 @@ impl Workbench {
                 if this.shutting_down {
                     return;
                 }
-                if let Some(action) = this.flash.take_confirmed_action() {
-                    this.flash.auto =
-                        this.flash.auto_requested && matches!(&action, Action::Uf2(..));
-                    this.flash.auto_requested = false;
-                    if let Action::Uf2(volumes, image, _) = &action {
-                        for volume in volumes {
-                            this.flash
-                                .auto_seen
-                                .insert(format!("{}:{}", volume.identity, image.digest));
-                        }
-                    }
-                    this.reserve_flash_action(action);
-                }
+                this.confirm_flash_review();
                 cx.notify();
             }))
             .into_any_element()
@@ -365,14 +429,10 @@ impl Workbench {
             .label(tr("common.action.back"))
             .disabled(self.flash.busy())
             .on_click(cx.listener(|this, _, _, cx| {
-                this.flash.review = None;
-                this.flash.acknowledged = false;
-                this.flash.risk_acknowledged = false;
+                this.flash.clear_review();
                 if this.flash_mode() == Mode::Esb {
                     this.flash.ota_back();
                 }
-                this.flash.auto = false;
-                this.flash.auto_requested = false;
                 cx.notify();
             }))
             .into_any_element()

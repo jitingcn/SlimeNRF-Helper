@@ -336,8 +336,6 @@ fn incompatible_local_replacement_preserves_validated_ota_assignment() {
     );
     state.review = Some(Action::EsbGroups(plan_ota_groups(&state).unwrap()));
     state.acknowledged = true;
-    state.auto = true;
-    state.auto_requested = true;
 
     let path = directory.path().join("incompatible.hex");
     std::fs::write(&path, b":0410000001020304E2\n:00000001FF\n").unwrap();
@@ -360,8 +358,6 @@ fn incompatible_local_replacement_preserves_validated_ota_assignment() {
     assert!(state.destination(Mode::Esb).as_ref() == Some(&destination));
     assert!(state.review.is_none());
     assert!(!state.acknowledged);
-    assert!(!state.auto);
-    assert!(!state.auto_requested);
     assert!(!state.busy());
 }
 

@@ -257,7 +257,6 @@ fn configured_preset_load_assigns_current_group_without_copy_step() {
     assert_eq!(plan_ota_groups(&state).unwrap()[0].image.name, "board.hex");
     assert!(state.image.is_none());
     assert!(state.review.is_none());
-    assert!(!state.auto);
 }
 
 #[test]

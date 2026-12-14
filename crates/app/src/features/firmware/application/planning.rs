@@ -396,20 +396,7 @@ pub(super) fn plan_uf2_action(
     if let Some(error) = &image.validation_error {
         return Err(error.clone());
     }
-    if !firmware_page_matches(
-        Mode::Uf2,
-        category,
-        &image.name,
-        &image.hints,
-        std::iter::empty(),
-        false,
-        policy,
-    ) {
-        return Err(tr("firmware.error.image_method_mismatch"));
-    }
-    if !image.name.to_ascii_lowercase().ends_with(".uf2") {
-        return Err(tr("firmware.error.uf2_required"));
-    }
+    image.validate_uf2_selection(category, policy)?;
     if volumes.is_empty() {
         return Err(tr("firmware.error.select_target"));
     }

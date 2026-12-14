@@ -50,8 +50,7 @@ fn bootloader_category_reconciles_all_remote_caches_and_restores_application_cha
     state.variant_filter = Some("Standard".into());
     state.review = Some(Action::Reboot(vec![]));
     state.acknowledged = true;
-    state.auto = true;
-    state.auto_requested = true;
+    state.risk_acknowledged = true;
     state.select_category(ImageCategory::Bootloader);
     assert_eq!(
         state.source_channel(Mode::Uf2),
@@ -65,7 +64,7 @@ fn bootloader_category_reconciles_all_remote_caches_and_restores_application_cha
     assert!(state.versions.is_empty() && state.artifacts.is_none());
     assert!(state.latest_version.is_none() && state.selected_version.is_none());
     assert!(state.variant_filter.is_none());
-    assert!(state.review.is_none() && !state.acknowledged && !state.auto && !state.auto_requested);
+    assert!(state.review.is_none() && !state.acknowledged && !state.risk_acknowledged);
     state.select_channel(SourceChannel::ReceiverCi);
     assert_eq!(
         state.source_channel(Mode::Uf2),
@@ -255,7 +254,7 @@ fn bootloader_remote_eligibility_never_promotes_hex_zip_or_unknown_board() {
     let targets: [(
         String,
         Option<crate::features::firmware::board_catalog::EsbOtaKind>,
-    ); 1] = [("promicro_uf2/nrf52840/spi".into(), None)];
+    ); 1] = [("slimenrf_promicro".into(), None)];
     let known = [FirmwareHint {
         board_target: targets[0].0.clone(),
         kind: None,
@@ -452,14 +451,11 @@ fn bootloader_ci_exact_board_container_is_visible_only_for_uf2_bootloader() {
         hints,
         catalog.match_filename("update-slimenrf_promicro_bootloader-main_nosd.uf2")
     );
-    assert_eq!(hints.len(), 2);
-    assert!(hints.iter().all(|hint| {
-        hint.bootloader && hint.kind.is_none() && !hint.mcuboot && hint.variant == "Bootloader"
-    }));
-    let targets = [(
-        "board/spi".into(),
-        Some(crate::features::firmware::board_catalog::EsbOtaKind::Tracker),
-    )];
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].board_target, "slimenrf_promicro");
+    assert!(hints[0].bootloader && hints[0].kind.is_none() && !hints[0].mcuboot);
+    assert_eq!(hints[0].variant, "Bootloader");
+    let targets = [("slimenrf_promicro".into(), None)];
     assert!(firmware_filter_matches(
         &hints,
         &artifact.variant,
@@ -469,24 +465,26 @@ fn bootloader_ci_exact_board_container_is_visible_only_for_uf2_bootloader() {
     ));
     for mode in [Mode::Uf2, Mode::OpenDfu, Mode::Esb, Mode::Ble] {
         for category in [ImageCategory::Application, ImageCategory::Bootloader] {
-            assert_eq!(
-                firmware_page_matches(
-                    mode,
-                    category,
-                    &artifact.name,
-                    &hints,
-                    std::iter::empty(),
-                    true,
-                    ConfirmationPolicy::Standard,
-                ),
-                mode == Mode::Uf2 && category == ImageCategory::Bootloader,
-            );
+            for policy in [ConfirmationPolicy::Standard, ConfirmationPolicy::Minimal] {
+                assert_eq!(
+                    firmware_page_matches(
+                        mode,
+                        category,
+                        &artifact.name,
+                        &hints,
+                        std::iter::empty(),
+                        true,
+                        policy,
+                    ),
+                    mode == Mode::Uf2 && category == ImageCategory::Bootloader,
+                );
+            }
         }
     }
     assert!(!firmware_filter_matches(
         &hints,
         &artifact.variant,
-        &[("other/board".into(), None)],
+        &[("other_board".into(), None)],
         true,
         None
     ));
@@ -535,6 +533,61 @@ fn bootloader_ci_exact_board_container_is_visible_only_for_uf2_bootloader() {
 }
 
 #[test]
+fn uf2_artifacts_and_extracted_members_exclude_the_other_category_in_both_policies() {
+    let catalog = bootloader_ci_catalog();
+    for policy in [ConfirmationPolicy::Standard, ConfirmationPolicy::Minimal] {
+        for (name, application, bootloader) in [
+            ("tracker.uf2", true, false),
+            (
+                "update-slimenrf_promicro_bootloader-main_nosd.uf2",
+                false,
+                true,
+            ),
+            (
+                "Mystery Board.UF2",
+                true,
+                policy == ConfirmationPolicy::Minimal,
+            ),
+        ] {
+            for (category, channel, expected) in [
+                (
+                    ImageCategory::Application,
+                    SourceChannel::Release,
+                    application,
+                ),
+                (
+                    ImageCategory::Bootloader,
+                    SourceChannel::BootloaderRelease,
+                    bootloader,
+                ),
+            ] {
+                let mut asset = artifact(channel, 42);
+                asset.name = name.into();
+                let member = format!("out/{name}");
+                for (filename, hints, archive) in [
+                    (name, artifact_firmware_hints(&catalog, &asset), true),
+                    (member.as_str(), catalog.match_filename(&member), false),
+                ] {
+                    assert_eq!(
+                        firmware_page_matches(
+                            Mode::Uf2,
+                            category,
+                            filename,
+                            &hints,
+                            std::iter::empty(),
+                            archive,
+                            policy,
+                        ),
+                        expected,
+                        "{policy:?} {channel:?} {filename}",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn bootloader_ci_member_identity_is_reclassified_instead_of_inheriting_container() {
     let catalog = bootloader_ci_catalog();
     let mut artifact = artifact(SourceChannel::BootloaderCi, 42);
@@ -545,7 +598,7 @@ fn bootloader_ci_member_identity_is_reclassified_instead_of_inheriting_container
         ..FlashState::default()
     };
     state.select_category(ImageCategory::Bootloader);
-    let targets = [("board/spi".into(), None)];
+    let targets = [("slimenrf_promicro".into(), None)];
     for (name, matches) in [
         ("update-unknown_bootloader-main_nosd.uf2", false),
         ("update-other_board_bootloader-main_nosd.uf2", false),
@@ -1948,6 +2001,76 @@ fn esb_online_picker_retains_directory_and_refilters_when_switching_models(
         assert!(fixture.workbench.read(cx).flash.job.is_none());
     })
     .expect("switch active firmware groups in the real OTA picker");
+}
+
+#[gpui_kit::test]
+fn uf2_drive_selection_scopes_presets_and_revokes_review(cx: &mut TestAppContext) {
+    use crate::i18n::tr;
+    use gpui_kit::test::TestQueryExt as _;
+
+    let _ui_session = crate::test_support::UiTestSession::new(cx);
+    let fixture = ArtifactSearchFixture::new(cx, Mode::Uf2);
+    let config = fixture._directory.path().join("devices.yaml");
+    std::fs::write(
+        &config,
+        br#"{"schema_version":1,"firmware_root":".","board_targets":{
+            "alpha":{"targets":[{"name":"Alpha","firmware":"alpha.uf2"}]},
+            "beta":{"targets":[{"name":"Beta","firmware":"beta.uf2"}]}
+        }}"#,
+    )
+    .unwrap();
+    let alpha = format!("uf2-target-{}", fixture.selected_volumes.first().unwrap());
+    fixture.workbench.update(cx, |this, cx| {
+        let flash = &mut this.flash;
+        flash.show_remote(false);
+        flash.catalog = Some(Catalog::load(&config).unwrap());
+        flash.volumes[0].board_id = Some("alpha".into());
+        let mut second = flash.volumes[0].clone();
+        second.identity = "second-drive".into();
+        second.mount = fixture._directory.path().join("beta");
+        second.board_id = Some("beta".into());
+        flash.volumes.push(second);
+        flash.review = Some(Action::Uf2(
+            flash.selected_live_volumes(),
+            fixture.image.clone(),
+            slimenrf_firmware_image::image::Uf2ImagePurpose::Application,
+        ));
+        flash.acknowledged = true;
+        cx.notify();
+    });
+    let beta = "uf2-target-second-drive";
+    let preset = format!("beta.uf2 · {} · Beta", tr("firmware.source.configured"));
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find(beta).bounds().bottom() <= window.find("serial-dfu-refresh").bounds().top()
+        );
+        assert_eq!(window.find(alpha.clone()).checked(), Some(true));
+        assert_eq!(window.find(beta).checked(), Some(false));
+        assert!(window.try_find_by_label(&preset).is_none());
+        for _ in 0..24 {
+            window.press("tab", cx);
+            if window.find(beta).focused() == Some(true) {
+                break;
+            }
+        }
+        assert_eq!(window.find(beta).focused(), Some(true));
+        window.press("space", cx);
+        assert_eq!(window.find(beta).checked(), Some(true));
+        assert!(window.find_by_label(&preset).visible());
+        assert!(!fixture.workbench.read(cx).flash.acknowledged);
+        assert!(fixture.workbench.read(cx).flash.review.is_none());
+        assert_eq!(fixture.workbench.read(cx).flash.selected_volumes.len(), 2);
+        window.click(alpha, cx);
+        window.click(beta, cx);
+        assert_eq!(window.find("uf2-reboot").disabled(), Some(true));
+        assert_eq!(window.find("flash-review").disabled(), Some(true));
+        assert_eq!(
+            window.find("uf2-drive-status").label(),
+            Some(tr("firmware.uf2.select_help").as_str())
+        );
+    })
+    .expect("change UF2 targets without writing firmware");
 }
 
 #[gpui_kit::test]

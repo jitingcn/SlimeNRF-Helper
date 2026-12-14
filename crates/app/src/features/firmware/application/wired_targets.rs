@@ -3,50 +3,68 @@ use crate::application::terminal::serial_display_name;
 
 impl Workbench {
     #[inline(never)]
-    fn flash_uf2_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.flash.busy();
-        let volume = &self.flash.volumes[index];
-        let mut panel = div().flex().flex_col().gap_2();
+    fn flash_uf2_row(&self, volume: &uf2::Uf2Volume, cx: &mut Context<Self>) -> AnyElement {
         let identity = volume.identity.clone();
-        panel = panel.child(
-            Checkbox::new(SharedString::from(format!("uf2-target-{identity}")))
-                .label(format!("{} · {}", volume.label, volume.mount.display()))
-                .checked(self.flash.selected_volumes.contains(&identity))
-                .disabled(busy || self.flash.auto)
-                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                    let changed = if *checked {
-                        this.flash.selected_volumes.insert(identity.clone())
-                    } else {
-                        this.flash.selected_volumes.remove(&identity)
-                    };
-                    if changed {
-                        this.flash.uf2_selection_generation += 1;
-                    }
-                    this.flash.review = None;
+        let selected = self.flash.selected_volumes.contains(&identity);
+        let disabled = self.flash.busy();
+        let drive = format!(
+            "{} · {}",
+            uf2_drive_path(&volume.mount).display(),
+            volume.label
+        );
+        let board = format!("Board-ID: {}", volume.board_id.as_deref().unwrap_or("?"));
+        let label = SharedString::from(format!("{drive}\n{board}"));
+        let primary = cx.theme().primary;
+        Checkbox::new(SharedString::from(format!("uf2-target-{identity}")))
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .p_3()
+            .border_1()
+            .border_color(if selected { primary } else { cx.theme().input })
+            .bg(if selected {
+                cx.theme().accent
+            } else {
+                cx.theme().background
+            })
+            .when(!disabled, |row| {
+                row.hover(|style| style.border_color(primary))
+            })
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(drive),
+            )
+            .child(div().text_sm().truncate().child(board))
+            .checked(selected)
+            .disabled(disabled)
+            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                let changed = if *checked {
+                    this.flash.selected_volumes.insert(identity.clone())
+                } else {
+                    this.flash.selected_volumes.remove(&identity)
+                };
+                if changed {
+                    this.flash.uf2_selection_generation += 1;
+                    this.flash.clear_review();
                     cx.notify();
-                })),
-        );
-        panel = panel.child(
-            div()
-                .min_w_0()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(clipped(
-                    format!("uf2-board-{index}"),
-                    volume.board_id.as_deref().unwrap_or("?"),
-                )),
-        );
-        panel.into_any_element()
+                }
+            }))
+            .into_any_element()
     }
 
     #[inline(never)]
     pub(super) fn flash_uf2_presets(
         &self,
+        mut panel: Div,
         volume: &uf2::Uf2Volume,
         preset: &board_catalog::FlashPreset,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut panel = div().flex().flex_col().gap_2();
+    ) -> Div {
         for (target_index, path, target_name) in preset.firmware_candidates() {
             // Named variants may intentionally share one resource; None identifies the bootloader.
             let target_identity = preset
@@ -56,7 +74,7 @@ impl Workbench {
             // Legacy presets may store a bootloader upgrade in `firmware`.
             // The shared image predicate, not the configuration field, decides
             // which category exposes the configured file.
-            panel = panel.child(
+            panel = panel.children(
                 self.flash_configured_button(
                     SharedString::from(format!(
                         "uf2-preset:{:?}:{target_identity:?}:{path:?}:{}",
@@ -82,7 +100,7 @@ impl Workbench {
                 ),
             );
         }
-        panel.into_any_element()
+        panel
     }
 
     #[inline(never)]
@@ -124,40 +142,61 @@ impl Workbench {
     #[inline(never)]
     pub(super) fn flash_uf2_targets(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.flash.busy();
-        let mut panel = flash_panel(cx).child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr("firmware.step.select_devices")),
-        );
-        panel = panel.child(self.flash_serial_dfu(cx));
-        panel = panel.child(
-            Button::new("scan-uf2")
-                .small()
-                .icon(IconName::RefreshCw)
-                .label(tr("firmware.uf2.refresh"))
-                .disabled(busy)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.scan_flash_volumes();
-                    cx.notify();
-                })),
-        );
-        if self.flash.volumes.is_empty() {
-            panel = panel.child(div().text_sm().child(tr("firmware.uf2.no_volume")));
-        }
-        for index in 0..self.flash.volumes.len() {
-            panel = panel.child(self.flash_uf2_row(index, cx));
+        let count = self.flash.selected_volumes.len();
+        let guidance = if self.flash.volumes.is_empty() {
+            tr("firmware.uf2.no_volume")
+        } else if count == 0 {
+            tr("firmware.uf2.select_help")
+        } else {
+            rust_i18n::t!("firmware.uf2.selected", count = count).to_string()
+        };
+        let mut panel = flash_panel(cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("firmware.uf2.select_drives")),
+                    )
+                    .child(
+                        Button::new("scan-uf2")
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .label(tr("firmware.uf2.refresh"))
+                            .disabled(busy || self.flash.volume_scan.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.scan_flash_volumes();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("uf2-drive-status")
+                    .role(Role::Status)
+                    .aria_label(guidance.clone())
+                    .test_support()
+                    .text_sm()
+                    .whitespace_normal()
+                    .child(guidance),
+            );
+        for volume in &self.flash.volumes {
+            panel = panel.child(self.flash_uf2_row(volume, cx));
         }
         if !self.flash.volumes.is_empty() {
-            panel =
-                panel.child(
+            panel = panel.child(
+                div().flex().justify_end().child(
                     Button::new("uf2-reboot")
+                        .small()
+                        .ghost()
                         .label(tr("firmware.action.exit_dfu"))
-                        .disabled(
-                            busy || !self.flash.volumes.iter().any(|volume| {
-                                self.flash.selected_volumes.contains(&volume.identity)
-                            }),
-                        )
+                        .disabled(busy || count == 0)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let volumes = this.flash.selected_live_volumes();
                             if !volumes.is_empty() {
@@ -165,7 +204,8 @@ impl Workbench {
                             }
                             cx.notify();
                         })),
-                );
+                ),
+            );
         }
         panel.into_any_element()
     }

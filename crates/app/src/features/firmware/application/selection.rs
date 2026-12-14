@@ -191,9 +191,7 @@ impl FlashState {
             _ => false,
         };
         if stale_review {
-            self.review = None;
-            self.acknowledged = false;
-            self.auto_requested = false;
+            self.clear_review();
         }
         self.volumes = volumes;
     }

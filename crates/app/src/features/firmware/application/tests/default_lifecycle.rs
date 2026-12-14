@@ -66,7 +66,7 @@ fn bundled_default_keeps_selection_navigation_and_previous_outcome_usable() {
 }
 
 #[test]
-fn background_default_preserves_other_page_review_and_auto_copy_intent() {
+fn background_default_preserves_other_page_review_and_chosen_image() {
     for mode in [Mode::Uf2, Mode::OpenDfu, Mode::Ble] {
         for fail in [false, true] {
             let (directory, mut state) = internal_default_state();
@@ -110,17 +110,11 @@ fn background_default_preserves_other_page_review_and_auto_copy_intent() {
                 Mode::Esb => unreachable!(),
             });
             state.acknowledged = true;
-            state.auto = mode == Mode::Uf2;
-            state.auto_requested = mode == Mode::Uf2;
-            state.auto_seen.insert("retained-copy".into());
 
             join_internal_default(&mut state);
 
             assert!(state.review.as_ref().unwrap().mode() == mode);
             assert!(state.acknowledged);
-            assert_eq!(state.auto, mode == Mode::Uf2);
-            assert_eq!(state.auto_requested, mode == Mode::Uf2);
-            assert!(state.auto_seen.contains("retained-copy"));
             assert!(Arc::ptr_eq(
                 &state.image.as_ref().unwrap().bytes,
                 &image.bytes

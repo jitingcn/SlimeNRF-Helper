@@ -189,11 +189,7 @@ impl FlashState {
 
     pub(super) fn begin_ota_batch(&mut self, groups: &mut [OtaBatchGroup]) {
         self.source_revision += 1;
-        self.review = None;
-        self.acknowledged = false;
-        self.risk_acknowledged = false;
-        self.auto = false;
-        self.auto_requested = false;
+        self.clear_review();
         self.ota_batch_result = None;
         for group in groups {
             if self.batch_group_current(group) {

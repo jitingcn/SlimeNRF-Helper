@@ -36,15 +36,45 @@ impl Workbench {
         if self.flash_mode() == Mode::Esb {
             return self.flash_esb_workflow(cx);
         }
+        let mut targets = div().flex().flex_col().min_w_0().gap_3();
+        if let Some(batch) = &self.flash.uf2_batch {
+            if batch.first.is_none() && self.flash.shows_activity(Mode::Uf2) {
+                targets = targets.child(self.flash_activity(cx));
+            }
+            targets = targets.child(self.uf2_batch_drives(batch, cx));
+            if self.flash.shows_results(Mode::Uf2) {
+                targets = targets.child(self.flash_results(cx));
+            }
+        } else if self.flash.batch_review
+            && let Some(action) = &self.flash.review
+        {
+            targets = targets
+                .h_full()
+                .min_h_0()
+                .child(self.flash_confirmation(action, cx));
+        } else {
+            targets = targets.child(self.flash_targets(cx));
+            if self.flash_mode() == Mode::Uf2 {
+                targets = self
+                    .flash_update_controls(targets, cx)
+                    .child(self.flash_serial_dfu(cx));
+            }
+        }
         let left = div()
-            .id("firmware-target-column")
+            .id(if self.flash.uf2_batch.is_some() {
+                "uf2-batch-target-column"
+            } else if self.flash.batch_review {
+                "uf2-batch-review-column"
+            } else {
+                "firmware-target-column"
+            })
             .flex_1()
             .min_w_0()
             .min_h_0()
             .h_full()
             .overflow_y_scroll()
             .overflow_x_hidden()
-            .child(self.flash_targets(cx));
+            .child(targets);
         div()
             .flex()
             .flex_1()
@@ -59,7 +89,11 @@ impl Workbench {
     #[inline(never)]
     fn flash_firmware_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut page = div()
-            .id("firmware-image-column")
+            .id(if self.flash.uf2_batch.is_some() {
+                "uf2-batch-image-column"
+            } else {
+                "firmware-image-column"
+            })
             .flex_1()
             .h_full()
             .min_h_0()
@@ -69,30 +103,63 @@ impl Workbench {
             .gap_3()
             .overflow_y_scroll()
             .overflow_x_hidden();
+        if let Some(batch) = &self.flash.uf2_batch {
+            return page
+                .child(self.uf2_batch_image(batch, cx))
+                .into_any_element();
+        }
         if let Some(error) = &self.flash.catalog_error {
             page = page.child(div().text_sm().child(format!(
                 "{}: {error}",
                 tr("firmware.error.configuration_unavailable")
             )));
         }
-        if self.flash_mode() == Mode::Uf2 {
-            page = page.child(self.flash_image_categories(cx));
-        }
-        page = page
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("firmware.step.choose_firmware")),
+        let heading = div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(tr("firmware.step.choose_firmware"));
+        page = if self.flash_mode() == Mode::Uf2 {
+            page.child(
+                flash_panel(cx)
+                    .child(heading.text_base())
+                    .child(self.flash_image_categories(cx)),
             )
-            .child(self.flash_source_picker(cx))
-            .child(self.flash_image_panel(cx));
+        } else {
+            page.child(heading.text_sm())
+        };
+        page = page.child(self.flash_source_picker(cx));
         if self.flash_mode() == Mode::Uf2 {
-            page = page.child(self.flash_auto_copy(cx));
+            if self.has_image_choices() {
+                page = page.child(self.flash_image_choices(cx));
+            }
+        } else {
+            page = self.flash_update_controls(page.child(self.flash_image_panel(cx)), cx);
         }
-        page = page.child(self.flash_review_controls(cx));
-        if let Some(action) = self.flash.review.as_ref() {
+        page.into_any_element()
+    }
+
+    #[inline(never)]
+    fn flash_update_controls<E: ParentElement>(&self, mut page: E, cx: &mut Context<Self>) -> E {
+        let uf2 = self.flash_mode() == Mode::Uf2;
+        if let Some(action) = &self.flash.review {
             page = page.child(self.flash_confirmation(action, cx));
+        } else if uf2 {
+            if let Some(image) = self.flash.displayed_image(Mode::Uf2) {
+                page = page.child(
+                    flash_panel(cx)
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr("firmware.confirmation.title")),
+                        )
+                        .child(self.flash_image_details(image, cx))
+                        .child(self.flash_review_controls(cx)),
+                );
+            } else if !self.flash.selected_volumes.is_empty() {
+                page = page.child(div().text_sm().child(tr("firmware.uf2.choose_on_right")));
+            }
+        } else {
+            page = page.child(self.flash_review_controls(cx));
         }
         if self.flash.shows_activity(self.flash_mode()) {
             page = page.child(self.flash_activity(cx));
@@ -100,11 +167,14 @@ impl Workbench {
         if self.flash.shows_results(self.flash_mode()) {
             page = page.child(self.flash_results(cx));
         }
-        page.into_any_element()
+        page
     }
 
     #[inline(never)]
     pub(super) fn flash_mode_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(batch) = &self.flash.uf2_batch {
+            return self.uf2_batch_header(batch, cx);
+        }
         let busy = self.flash.busy();
         let mode = self.flash_mode();
         let modes = if self.active_page == FeaturePage::Uf2 {
@@ -167,7 +237,7 @@ impl Workbench {
 
     #[inline(never)]
     fn flash_image_categories(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut panel = flash_panel(cx).child(div().text_sm().child(tr("firmware.category.title")));
+        let mut panel = div().flex().flex_col().gap_2().min_w_0();
         let mut tabs = div().min_w_0().flex().flex_wrap().gap_2();
         for (index, (category, label)) in [
             (ImageCategory::Application, "firmware.category.application"),
@@ -198,6 +268,25 @@ impl Workbench {
                     .text_color(cx.theme().warning)
                     .whitespace_normal()
                     .child(tr("firmware.confirmation.bootloader_risk")),
+            );
+        } else {
+            let shared_board = self.flash.catalog.as_ref().is_some_and(|catalog| {
+                self.flash.volumes.iter().any(|volume| {
+                    self.flash.selected_volumes.contains(&volume.identity)
+                        && catalog
+                            .preset_for_volume(&volume.label, volume.board_id.as_deref())
+                            .is_some_and(|preset| preset.targets.len() > 1)
+                })
+            });
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .child(tr(if shared_board {
+                        "firmware.category.shared_board_help"
+                    } else {
+                        "firmware.category.application_help"
+                    })),
             );
         }
         panel.into_any_element()
@@ -462,10 +551,15 @@ impl Workbench {
             Mode::Uf2 => {
                 if let Some(catalog) = &self.flash.catalog {
                     for volume in &self.flash.volumes {
+                        if !self.flash.selected_volumes.is_empty()
+                            && !self.flash.selected_volumes.contains(&volume.identity)
+                        {
+                            continue;
+                        }
                         if let Some(preset) =
                             catalog.preset_for_volume(&volume.label, volume.board_id.as_deref())
                         {
-                            panel = panel.child(self.flash_uf2_presets(volume, preset, cx));
+                            panel = self.flash_uf2_presets(panel, volume, preset, cx);
                         }
                     }
                 }
@@ -473,7 +567,7 @@ impl Workbench {
             Mode::OpenDfu => {
                 if let Some(catalog) = &self.flash.catalog {
                     for (index, target) in catalog.opendfu_targets.iter().enumerate() {
-                        panel = panel.child(
+                        panel = panel.children(
                             self.flash_configured_button(
                                 ("opendfu-preset", index).into(),
                                 format!("{} · {}", tr("firmware.source.configured"), target.name)
@@ -488,7 +582,7 @@ impl Workbench {
             Mode::Ble => {
                 if let Some(catalog) = &self.flash.catalog {
                     for (index, target) in catalog.ble_ota_targets.iter().enumerate() {
-                        panel = panel.child(
+                        panel = panel.children(
                             self.flash_configured_button(
                                 ("ble-preset", index).into(),
                                 format!(
@@ -528,15 +622,7 @@ impl Workbench {
                     .child(tr("firmware.image.choose_help")),
             );
         }
-        if self.flash.destination(mode).as_ref() == Some(&self.flash.images_destination)
-            && (self.flash.images.len() > 1
-                || (!self.flash.images.is_empty() && self.flash.displayed_image(mode).is_none())
-                || self
-                    .flash
-                    .images
-                    .iter()
-                    .any(|image| image.validation_error.is_some()))
-        {
+        if self.has_image_choices() {
             image_panel = image_panel.child(self.flash_image_choices(cx));
         }
         if mode == Mode::Ble {
@@ -544,6 +630,18 @@ impl Workbench {
                 image_panel.child(div().text_sm().child(tr("firmware.error.ble_zip_required")));
         }
         image_panel.into_any_element()
+    }
+
+    fn has_image_choices(&self) -> bool {
+        let mode = self.flash_mode();
+        self.flash.destination(mode).as_ref() == Some(&self.flash.images_destination)
+            && match self.flash.images.as_slice() {
+                [] => false,
+                [image] => {
+                    self.flash.displayed_image(mode).is_none() || image.validation_error.is_some()
+                }
+                _ => true,
+            }
     }
 
     #[inline(never)]
@@ -579,31 +677,6 @@ impl Workbench {
             list = list.child(div().text_sm().child(tr("firmware.image.no_compatible")));
         }
         list.overflow_y_scroll().into_any_element()
-    }
-
-    #[inline(never)]
-    fn flash_auto_copy(&self, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.flash.busy();
-        Checkbox::new("uf2-auto")
-            .label(tr("firmware.uf2.auto_copy"))
-            .checked(self.flash.auto || self.flash.auto_requested)
-            .disabled(busy)
-            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                if !*checked {
-                    this.flash.auto = false;
-                    this.flash.auto_requested = false;
-                } else {
-                    match this.selected_flash_action() {
-                        Ok(action) => {
-                            this.review_flash(action);
-                            this.flash.auto_requested = true;
-                        }
-                        Err(error) => this.flash.set_error(this.flash_mode(), error),
-                    }
-                }
-                cx.notify();
-            }))
-            .into_any_element()
     }
 
     #[inline(never)]
@@ -734,7 +807,7 @@ impl Workbench {
             .and_then(|target| target.name.as_deref())
             .unwrap_or(key);
         if let Ok(path) = &path {
-            panel = panel.child(self.flash_configured_button(
+            panel = panel.children(self.flash_configured_button(
                 "ota-internal-firmware".into(),
                 format!("{} · {target_name}", tr("firmware.source.internal")).into(),
                 path,
@@ -746,7 +819,7 @@ impl Workbench {
                 if path.as_ref().is_ok_and(|default| *default == resource) {
                     continue;
                 }
-                panel = panel.child(self.flash_configured_button(
+                panel = panel.children(self.flash_configured_button(
                     ("ota-configured-firmware", index).into(),
                     format!("{} · {target_name}", tr("firmware.source.configured")).into(),
                     resource,

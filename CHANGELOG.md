@@ -9,6 +9,16 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Changed
+
+- A separate UF2 batch review replaces the auto-copy checkbox. Confirm once to write the same image to selected drives and then automatically to new drives with the same catalog Board-ID. Ordinary updates write only to selected drives and no longer leave drive selection or serial DFU locked afterward.
+- Select UF2 drives by clicking their rows, review the firmware and start the update on the left. The firmware list scrolls independently on the right, keeping the confirmation controls clear of long lists.
+
+### Fixed
+
+- UF2 firmware lists keep application and bootloader files separate even with minimal confirmation enabled. Switching categories clears the previous file selection.
+- Fixed a false board mismatch for the ProMicro bootloader updater. The review no longer lists application wiring variants as separate bootloader targets.
+
 ## [0.7.3] - 2026-12-01
 
 ### Added

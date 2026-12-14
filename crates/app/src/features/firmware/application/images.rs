@@ -149,10 +149,8 @@ pub(super) fn firmware_filter_matches(
             }))
 }
 
-pub(super) fn image_category(name: &str, hints: &[board_catalog::FirmwareHint]) -> ImageCategory {
-    if board_catalog::filename_variant(name) == "Bootloader"
-        || hints.iter().any(|hint| hint.bootloader)
-    {
+fn image_category(variant: &str, hints: &[board_catalog::FirmwareHint]) -> ImageCategory {
+    if variant == "Bootloader" || hints.iter().any(|hint| hint.bootloader) {
         ImageCategory::Bootloader
     } else {
         ImageCategory::Application
@@ -168,23 +166,20 @@ pub(super) fn firmware_page_matches<'a>(
     archive: bool,
     policy: ConfirmationPolicy,
 ) -> bool {
-    let actual_category = if mode == Mode::Uf2 && policy == ConfirmationPolicy::Minimal {
-        // The selected purpose is validated against the bytes and every target;
-        // a conflicting filename is compatibility metadata, not proof of content.
+    let variant = board_catalog::filename_variant(name);
+    let actual_category = image_category(variant, hints);
+    let expected = if mode == Mode::Uf2 {
         category
     } else {
-        image_category(name, hints)
+        ImageCategory::Application
     };
-    if actual_category
-        != if mode == Mode::Uf2 {
-            category
-        } else {
-            ImageCategory::Application
-        }
-    {
-        return false;
+    if actual_category != expected {
+        return expected == ImageCategory::Bootloader
+            && policy == ConfirmationPolicy::Minimal
+            && hints.is_empty()
+            && variant == "Standard"
+            && is_uf2_filename(name);
     }
-    let variant = board_catalog::filename_variant(name);
     if actual_category == ImageCategory::Application && policy == ConfirmationPolicy::Standard {
         if !matches!(variant, "Standard" | "DataCollect CDC")
             || hints
@@ -301,7 +296,47 @@ pub(super) fn uf2_preset_matches(
     })
 }
 
+fn is_uf2_filename(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("uf2"))
+}
+
 impl Image {
+    pub(super) fn can_auto_select_global(&self, category: ImageCategory) -> bool {
+        if self.local || !is_uf2_filename(&self.name) {
+            return true;
+        }
+        let variant = board_catalog::filename_variant(&self.name);
+        image_category(variant, &self.hints) == category
+            && (category == ImageCategory::Application || !self.unclassified_bootloader_source())
+    }
+
+    pub(super) fn validate_uf2_selection(
+        &self,
+        category: ImageCategory,
+        policy: ConfirmationPolicy,
+    ) -> Result<(), String> {
+        // A manually chosen file can have a conflicting name. Planning still checks
+        // the selected purpose against the bytes and every target.
+        if policy == ConfirmationPolicy::Standard
+            && !firmware_page_matches(
+                Mode::Uf2,
+                category,
+                &self.name,
+                &self.hints,
+                std::iter::empty(),
+                false,
+                policy,
+            )
+        {
+            return Err(tr("firmware.error.image_method_mismatch"));
+        }
+        if !is_uf2_filename(&self.name) {
+            return Err(tr("firmware.error.uf2_required"));
+        }
+        Ok(())
+    }
+
     pub(super) fn unclassified_bootloader_source(&self) -> bool {
         !self.local
             && self.acquisition_policy == source::BootloaderNamePolicy::AllowUnclassified
@@ -469,13 +504,8 @@ impl Workbench {
             }
         };
         self.flash.explicit_image_intent(&destination);
-        // Local selection only loads: revoke an old confirmation/auto-copy even
-        // if this file later fails validation.
-        self.flash.review = None;
-        self.flash.acknowledged = false;
-        self.flash.risk_acknowledged = false;
-        self.flash.auto = false;
-        self.flash.auto_requested = false;
+        // Revoke the previous confirmation even if this file fails validation.
+        self.flash.clear_review();
         self.start_flash_job_for(request.mode, ActivityKind::Preparation, move |cancel, _| {
             load_local_image(path, cancel).map(|image| Payload::Images(destination, vec![image]))
         });
@@ -489,6 +519,7 @@ impl Workbench {
             return;
         };
         self.flash.explicit_image_intent(&destination);
+        self.flash.clear_review();
         self.start_flash_job(move |cancel, _| {
             load_image(path, cancel).map(|image| Payload::Images(destination, vec![image]))
         });
@@ -518,6 +549,12 @@ impl Workbench {
     }
 
     pub(super) fn validate_page_image(&self, image: &Image) -> Result<(), String> {
+        if self.flash_mode() == Mode::Uf2 {
+            return image.validate_uf2_selection(
+                self.flash.category,
+                ConfirmationPolicy::from_preference(self.preferences.minimal_firmware_confirmation),
+            );
+        }
         if self.candidate_allowed(&image.name, &image.hints, false) {
             Ok(())
         } else {

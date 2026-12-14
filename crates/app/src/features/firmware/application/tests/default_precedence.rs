@@ -92,8 +92,6 @@ fn configured_versions_preserve_exact_default_and_explicit_resource_identity() {
             assert_eq!(state.displayed_image(Mode::Esb).unwrap().name, "board.hex");
             state.review = Some(Action::EsbGroups(plan_ota_groups(&state).unwrap()));
             state.acknowledged = true;
-            state.auto = true;
-            state.auto_requested = true;
         }
         state.explicit_image_intent(&destination);
         let image = crate::application::flash::load_image(
@@ -119,8 +117,6 @@ fn configured_versions_preserve_exact_default_and_explicit_resource_identity() {
         assert_eq!(plan_ota_groups(&state).unwrap()[0].image.name, chosen.name);
         assert!(state.review.is_none());
         assert!(!state.acknowledged);
-        assert!(!state.auto);
-        assert!(!state.auto_requested);
         assert!(state.take_internal_default().is_none());
     }
 }

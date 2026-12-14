@@ -577,12 +577,7 @@ fn active_serial_work_blocks_firmware_but_does_not_block_its_own_continuation() 
     flash.review = Some(Action::Reboot(Vec::new()));
     assert!(flash.serial_dfu_blocked());
     flash.review = None;
-    flash.auto = true;
-    assert!(flash.serial_dfu_blocked());
-    flash.auto = false;
-    flash.auto_requested = true;
-    assert!(flash.serial_dfu_blocked());
-    flash.auto_requested = false;
+    assert!(!flash.serial_dfu_blocked());
     flash.pending = Some(Action::Reboot(Vec::new()));
     assert!(flash.serial_dfu_blocked());
     flash.pending = None;

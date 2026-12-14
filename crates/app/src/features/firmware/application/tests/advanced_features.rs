@@ -8,8 +8,6 @@ fn disabling_advanced_features_revokes_ble_review_even_from_settings() {
         mode: Mode::Ble,
         review: Some(Action::Ble(vec![], local_image("legacy.zip"))),
         acknowledged: true,
-        auto: true,
-        auto_requested: true,
         ..FlashState::default()
     };
     assert!(state.effective_mode(FeaturePage::Settings, true) == Mode::Ble);
@@ -18,7 +16,7 @@ fn disabling_advanced_features_revokes_ble_review_even_from_settings() {
     assert!(state.effective_mode(FeaturePage::Settings, false) == Mode::Esb);
     assert!(state.effective_mode(FeaturePage::Ota, false) == Mode::Esb);
     assert!(state.review.is_none());
-    assert!(!state.acknowledged && !state.auto && !state.auto_requested);
+    assert!(!state.acknowledged);
     assert!(!state.busy());
 }
 

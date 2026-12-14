@@ -97,10 +97,8 @@ impl FlashState {
             return;
         }
         self.category = category;
-        self.review = None;
-        self.acknowledged = false;
-        self.auto = false;
-        self.auto_requested = false;
+        self.clear_review();
+        self.image = None;
         self.images.clear();
         self.variant_filter = None;
         self.clear_remote();

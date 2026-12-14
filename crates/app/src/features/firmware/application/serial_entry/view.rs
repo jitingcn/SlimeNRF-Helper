@@ -206,9 +206,8 @@ impl Workbench {
             .gap_2()
             .min_w_0()
             .w_full()
-            .pb_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .px_3()
+            .flex_shrink_0()
             .child(
                 div()
                     .text_sm()
@@ -348,8 +347,6 @@ impl Workbench {
         } else {
             section = section.child(
                 Button::new("serial-dfu-enter")
-                    .primary()
-                    .when(!cx.theme().is_dark(), |button| button.outline())
                     .label(tr("firmware.serial_dfu.enter"))
                     .disabled(locked || blocked || selected.is_none())
                     .on_click(cx.listener(|this, _, _, cx| {

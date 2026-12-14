@@ -13,7 +13,7 @@ fn volume_refresh_prunes_selection_invalidates_review_and_preserves_outcomes() {
         selected_volumes: [volume.identity.clone()].into(),
         review: Some(Action::Reboot(vec![volume.clone()])),
         acknowledged: true,
-        auto_seen: ["volume:digest".to_string()].into(),
+        risk_acknowledged: true,
         results: vec![(
             crate::application::flash::ResultTarget::generic("device".into(), "device".into()),
             crate::update::UpdateOutcome::Completed,
@@ -31,7 +31,7 @@ fn volume_refresh_prunes_selection_invalidates_review_and_preserves_outcomes() {
     assert!(!state.acknowledged);
     assert_eq!(state.results.len(), 1);
     assert_eq!(state.last_progress.as_ref().unwrap().completed, 1);
-    assert!(state.auto_seen.contains("volume:digest"));
+    assert!(!state.risk_acknowledged);
     state.apply_volumes(vec![volume]);
     assert!(state.selected_live_volumes().is_empty());
 }
@@ -58,7 +58,7 @@ fn replacing_a_volume_at_the_same_mount_cannot_reuse_a_review() {
 }
 
 #[test]
-fn automatic_copy_never_selects_a_new_or_replaced_volume() {
+fn uf2_confirmation_covers_only_the_selected_drives_once() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
     for directory in [&first, &second] {
@@ -74,14 +74,25 @@ fn automatic_copy_never_selects_a_new_or_replaced_volume() {
     let mut state = FlashState {
         volumes: vec![old.clone()],
         selected_volumes: [old.identity.clone()].into(),
-        auto: true,
-        auto_seen: [format!("{}:digest", old.identity)].into(),
+        review: Some(Action::Uf2(
+            vec![old.clone()],
+            local_image("image.uf2"),
+            Uf2ImagePurpose::Application,
+        )),
+        acknowledged: true,
         ..FlashState::default()
     };
     state.apply_volumes(vec![old.clone(), added.clone()]);
     assert_eq!(state.selected_volumes.len(), 1);
     assert!(state.selected_volumes.contains(&old.identity));
     assert!(!state.selected_volumes.contains(&added.identity));
+    let Some(Action::Uf2(targets, _, _)) = state.take_confirmed_action() else {
+        panic!("the reviewed drive is still present");
+    };
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].identity, old.identity);
+    state.apply_volumes(vec![old.clone(), added.clone()]);
+    assert!(state.take_confirmed_action().is_none());
     state.apply_volumes(vec![added]);
     state.apply_volumes(vec![old]);
     assert!(

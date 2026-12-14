@@ -109,10 +109,7 @@ impl FlashState {
         }
         self.explicit_image_intent(destination);
         self.assign_image(destination, image)?;
-        self.review = None;
-        self.acknowledged = false;
-        self.auto = false;
-        self.auto_requested = false;
+        self.clear_review();
         Ok(())
     }
 
@@ -150,17 +147,15 @@ impl FlashState {
                 image.hints = catalog.match_filename(&image.name).into();
             }
         }
-        self.review = None;
-        self.acknowledged = false;
-        self.auto = false;
-        self.auto_requested = false;
-        let requires_selection = self.category == ImageCategory::Bootloader
-            && matches!(&destination, ImageDestination::Global)
-            && images.iter().any(Image::unclassified_bootloader_source);
-        if images.len() == 1 && images[0].validation_error.is_none() && !requires_selection {
+        self.clear_review();
+        if let [image] = images.as_slice()
+            && image.validation_error.is_none()
+            && (destination != ImageDestination::Global
+                || image.can_auto_select_global(self.category))
+        {
             // Assignment validates before replacing the current image. A parsed
             // local file can still be incompatible with its frozen OTA group.
-            if let Err(error) = self.choose_image(&destination, images[0].clone()) {
+            if let Err(error) = self.choose_image(&destination, image.clone()) {
                 self.set_error(self.activity_origin, error);
             }
         } else {
@@ -297,11 +292,9 @@ impl FlashState {
             }
             self.assign_image(&destination, image)
         });
-        // A quiet OTA default must not revoke another page's confirmation or
-        // UF2 auto-copy intent when its read finishes after navigation.
+        // A delayed OTA default must not revoke another page's confirmation.
         if result.is_ok() && matches!(self.review, Some(Action::EsbGroups(_))) {
-            self.review = None;
-            self.acknowledged = false;
+            self.clear_review();
         }
         if let Some(state) = self.ota_defaults.get_mut(key) {
             state.error = result.err();

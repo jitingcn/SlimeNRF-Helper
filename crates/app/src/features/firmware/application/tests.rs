@@ -32,6 +32,8 @@ mod selection;
 mod snapshots;
 #[path = "tests/support.rs"]
 mod support;
+#[path = "tests/uf2_batch.rs"]
+mod uf2_batch;
 #[path = "tests/volumes.rs"]
 mod volumes;
 #[path = "tests/workflow.rs"]

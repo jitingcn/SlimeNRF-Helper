@@ -442,12 +442,11 @@ impl FlashState {
     }
 
     fn serial_dfu_blocked(&self) -> bool {
-        self.job.is_some()
+        self.uf2_batch.is_some()
+            || self.job.is_some()
             || self.pending.is_some()
             || self.chooser.is_some()
             || self.review.is_some()
-            || self.auto
-            || self.auto_requested
     }
 }
 

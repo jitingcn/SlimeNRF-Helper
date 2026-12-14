@@ -47,9 +47,7 @@ impl FlashState {
         self.ota_presentation = OtaPresentation::Configuring;
         self.receiver_result_joined_at = None;
         self.ota_step = OtaStep::Devices;
-        self.review = None;
-        self.acknowledged = false;
-        self.auto_requested = false;
+        self.clear_review();
     }
 
     pub(super) fn ota_selection_ready(&self) -> Result<(), String> {
@@ -108,9 +106,7 @@ impl FlashState {
         };
         if step != self.ota_step {
             self.ota_step = step;
-            self.review = None;
-            self.acknowledged = false;
-            self.auto_requested = false;
+            self.clear_review();
             return true;
         }
         false
@@ -125,9 +121,7 @@ impl FlashState {
             OtaStep::Mapping => OtaStep::Firmware,
             OtaStep::Confirm => OtaStep::Mapping,
         };
-        self.review = None;
-        self.acknowledged = false;
-        self.auto_requested = false;
+        self.clear_review();
     }
 
     pub(super) fn ota_advance(&mut self) -> Result<(), String> {
@@ -146,9 +140,7 @@ impl FlashState {
             // Mapping requires the Workbench's current route checks first.
             OtaStep::Mapping | OtaStep::Confirm => return Ok(()),
         }
-        self.review = None;
-        self.acknowledged = false;
-        self.auto_requested = false;
+        self.clear_review();
         Ok(())
     }
 
@@ -701,9 +693,7 @@ impl Workbench {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.flash.reconcile_groups(Some(assignment.clone()));
                         this.flash.ota_step = OtaStep::Firmware;
-                        this.flash.review = None;
-                        this.flash.acknowledged = false;
-                        this.flash.auto_requested = false;
+                        this.flash.clear_review();
                         cx.notify();
                     })),
                 ),

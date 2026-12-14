@@ -69,8 +69,6 @@ fn wired_navigation_preserves_selections_and_disarms_authorization_without_work(
             selected_port: Some("explicit-port".into()),
             review: Some(Action::Reboot(Vec::new())),
             acknowledged: true,
-            auto: true,
-            auto_requested: true,
             ..FlashState::default()
         };
         let selected_mode = state.ota_wired_update_mode(&key);
@@ -78,7 +76,7 @@ fn wired_navigation_preserves_selections_and_disarms_authorization_without_work(
         state.transition_mode(selected_mode.unwrap());
         assert!(state.mode == mode);
         assert!(state.review.is_none());
-        assert!(!state.acknowledged && !state.auto && !state.auto_requested);
+        assert!(!state.acknowledged);
         assert_eq!(state.selected_targets, ["selected-tracker".into()].into());
         assert_eq!(
             state.tracker_selection,

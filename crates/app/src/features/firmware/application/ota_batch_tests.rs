@@ -829,15 +829,12 @@ fn failed_drop_revokes_consent_and_old_rendered_start_for_both_controls(
                 this.flash.review = Some(action);
                 this.flash.acknowledged = true;
                 this.flash.risk_acknowledged = true;
-                this.flash.auto = true;
-                this.flash.auto_requested = true;
                 let paths: Vec<_> = (0..=MAX_BATCH_FILES)
                     .map(|n| dir.path().join(format!("{n}.hex")))
                     .collect();
                 this.drop_firmware(&ExternalPaths(paths.into()), cx);
                 assert!(this.flash.review.is_none());
                 assert!(!this.flash.acknowledged && !this.flash.risk_acknowledged);
-                assert!(!this.flash.auto && !this.flash.auto_requested);
                 assert!(
                     this.flash.pending.is_none()
                         && this.flash.job.is_none()

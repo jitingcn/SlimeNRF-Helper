@@ -239,11 +239,16 @@ impl From<firmware_update::ResultIdentity> for ResultTarget {
         match identity {
             ResultIdentity::Uf2(volume) => Self::generic(
                 volume.identity,
-                format!("{} · {}", volume.label, volume.mount.display()),
+                format!(
+                    "{} · {}",
+                    volume.label,
+                    uf2_drive_path(&volume.mount).display()
+                ),
             ),
-            ResultIdentity::Reboot(volume) => {
-                Self::generic(volume.identity, volume.mount.display().to_string())
-            }
+            ResultIdentity::Reboot(volume) => Self::generic(
+                volume.identity,
+                uf2_drive_path(&volume.mount).display().to_string(),
+            ),
             ResultIdentity::Serial(port) => Self::generic(port.clone(), port),
             ResultIdentity::Esb(target) => Self::ota(&target),
             ResultIdentity::Ble(device) => Self::generic(device.result_key(), device.label()),
@@ -396,8 +401,14 @@ impl FlashState {
     ) {
         // Per-volume terminal outcomes supersede a batch's last Writing message.
         // Retain ESB's structured terminal snapshots and active job progress.
-        if self.operation_origin == Mode::Uf2 && !results.is_empty() {
-            self.last_progress = None;
+        if self.operation_origin == Mode::Uf2 {
+            if !results.is_empty() {
+                self.last_progress = None;
+            }
+            self.finish_uf2_batch_wave(&results);
+            self.results.splice(..0, results);
+            self.operation_results_dismissed = false;
+            return;
         }
         self.results = results;
         self.receiver_result_joined_at = self
@@ -524,7 +535,10 @@ impl FlashState {
             return;
         }
         self.operation_origin = action.mode();
-        self.results.clear();
+        if self.uf2_batch.is_none() {
+            self.results.clear();
+            self.result_notes.clear();
+        }
         self.receiver_result_joined_at = None;
         if let Action::EsbGroups(groups) = action {
             self.ota_presentation = OtaPresentation::Running;
@@ -549,7 +563,6 @@ impl FlashState {
             Action::Reboot(_) => "firmware.result.exit_dfu_requested",
             _ => "firmware.result.operation_completed",
         };
-        self.result_notes.clear();
     }
 
     pub(super) fn finish_job_progress(&mut self, progress: Option<Progress>) {
