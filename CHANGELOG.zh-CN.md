@@ -9,6 +9,8 @@
 
 ## [未发布]
 
+## [0.7.4] - 2026-12-14
+
 ### 变更
 
 - UF2 自动复制复选框改为单独的批量复核入口。确认后先刷写已选盘，随后自动向 Board-ID 与本批次匹配的新盘写入同一份镜像。单次更新只刷写已选盘，结束后可正常改选刷写盘或通过串口进入刷机模式。
@@ -267,7 +269,8 @@
 - 陀螺仪校准指引、支持 SVG 导出的温度校准分析，以及 RSSI 信道分析。
 - 英文与简体中文界面、深浅主题，以及支持完整固件和无固件构建模式的 Windows 与 Linux 打包。
 
-[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.3...HEAD
+[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.0...v0.7.1
