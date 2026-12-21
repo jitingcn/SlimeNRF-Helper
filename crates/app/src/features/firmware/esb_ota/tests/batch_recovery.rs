@@ -1,6 +1,6 @@
 use super::{
-    Emulator, FlashGroup, RECEIVER_ID, Session, failure, flash_groups_with, flash_with, image,
-    target,
+    Emulator, EsbImagePurpose, FlashGroup, RECEIVER_ID, Session, failure, flash_groups_with,
+    flash_with, image, target,
 };
 use crate::update::{OtaPreparation, UpdateOutcome};
 use std::{
@@ -27,21 +27,25 @@ fn recovery_separates_nonempty_tracker_batches_across_image_and_board_plans() {
             targets: &receiver,
             image: &small,
             board: &receiver[0].info.board_target,
+            purpose: EsbImagePurpose::Application,
         },
         &FlashGroup {
             targets: &first,
             image: &small,
             board: &first[0].info.board_target,
+            purpose: EsbImagePurpose::Application,
         },
         &FlashGroup {
             targets: &skipped,
             image: &large,
             board: &skipped[0].info.board_target,
+            purpose: EsbImagePurpose::Application,
         },
         &FlashGroup {
             targets: &other_board,
             image: &large,
             board: &other_board[0].info.board_target,
+            purpose: EsbImagePurpose::Application,
         },
     ];
     let outcomes = flash_groups_with(&mut session, &groups, &mut |_| {}).unwrap();

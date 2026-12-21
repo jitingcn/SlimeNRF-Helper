@@ -1378,3 +1378,300 @@ fn restored_minimal_preference_is_used_by_first_assignment_and_plan() {
         }
     }
 }
+
+fn esb_bootloader_uf2_image(
+    chip: slimenrf_firmware_image::image::Nrf52Chip,
+    board_id: &str,
+    name: &str,
+    local: bool,
+    catalog: &crate::features::firmware::board_catalog::Catalog,
+) -> crate::application::flash::Image {
+    let boot_start = chip.bootloader_start();
+    let mut payload = vec![0xffu8; 0x9900];
+    payload[0..4].copy_from_slice(&(0x2000_0000 + chip.ram_bytes()).to_le_bytes());
+    payload[4..8].copy_from_slice(&(boot_start + 0x101).to_le_bytes());
+    payload[0x100..0x104].copy_from_slice(&0xbf00_bf00u32.to_le_bytes());
+    let info = format!("UF2 Bootloader 0.11.3-slimenrf\r\nBoard-ID: {board_id}\r\n");
+    payload[0x200..0x200 + info.len()].copy_from_slice(info.as_bytes());
+    for (index, value) in [
+        0x1e9e_10f1u32,
+        0x2022_7a79,
+        5,
+        100,
+        204,
+        chip.flash_bytes(),
+        205,
+        chip.ram_bytes(),
+        208,
+        0x1209_7693,
+        209,
+        chip.application_family(),
+        210,
+        0x20,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let offset = 0x9800 + index * 4;
+        payload[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let chunks = payload.len() / 256;
+    let total = (chunks + 2) as u32;
+    let mut bytes = vec![0u8; total as usize * 512];
+    let write_block = |buf: &mut [u8], address: u32, number: u32, data: &[u8]| {
+        for (offset, value) in [
+            (0, 0x0a32_4655u32),
+            (4, 0x9e5d_5157),
+            (8, 0x2000),
+            (12, address),
+            (16, 256),
+            (20, number),
+            (24, total),
+            (28, 0xd663_823c),
+            (508, 0x0ab1_6f30),
+        ] {
+            buf[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        buf[32..32 + data.len()].copy_from_slice(data);
+    };
+    write_block(&mut bytes[0..512], 0x0000, 0, &[0u8; 256]);
+    for i in 0..chunks {
+        let start = (i + 1) * 512;
+        write_block(
+            &mut bytes[start..start + 512],
+            boot_start + (i * 256) as u32,
+            (i + 1) as u32,
+            &payload[i * 256..(i + 1) * 256],
+        );
+    }
+    let mut uicr = [0u8; 256];
+    uicr[0x14..0x18].copy_from_slice(&boot_start.to_le_bytes());
+    uicr[0x18..0x1c].copy_from_slice(&chip.mbr_params_page().to_le_bytes());
+    let uicr_start = (total as usize - 1) * 512;
+    write_block(
+        &mut bytes[uicr_start..uicr_start + 512],
+        0x1000_1000,
+        total - 1,
+        &uicr,
+    );
+    let mut image = crate::application::flash::make_image(
+        name.into(),
+        bytes,
+        if local { "local" } else { "remote" }.into(),
+        "bl-digest".into(),
+        local,
+    );
+    image.hints = catalog.match_filename(name).into();
+    image
+}
+
+#[test]
+fn esb_bootloader_mode_validates_board_id_chip_and_forbids_minimal_bypass_or_auto_defaults() {
+    use crate::application::flash::{
+        Action, Compatibility, ImageCategory, Mode, planning::action_compatibility,
+    };
+    use crate::features::firmware::{
+        board_catalog::Catalog,
+        esb_ota::EsbImagePurpose,
+        executor::{ExecutionRequest, UpdateRequest},
+        source::SourceChannel,
+    };
+    use slimenrf_firmware_image::image::Nrf52Chip;
+
+    let catalog = Catalog::load_embedded().unwrap();
+    let mut promicro_tracker = target("r", 0, "promicro_uf2/nrf52840/spi");
+    promicro_tracker.info.bootloader = "adafruit_uf2".into();
+    let mut mcuboot_tracker = target("r", 1, "promicro_uf2/nrf52840/spi");
+    mcuboot_tracker.info.bootloader = "mcuboot".into();
+
+    let promicro_bl = esb_bootloader_uf2_image(
+        Nrf52Chip::Nrf52840,
+        "nRF52840-SlimeNRFTracker-ProMicro",
+        "update-slimenrf_promicro_bootloader-0.11.3-slimenrf_nosd.uf2",
+        false,
+        &catalog,
+    );
+    let wrong_board_bl = esb_bootloader_uf2_image(
+        Nrf52Chip::Nrf52840,
+        "slimevr-styria-mini",
+        "update-slimenrf_tracker_styria_mini_bootloader-0.11.3-slimenrf_nosd.uf2",
+        true,
+        &catalog,
+    );
+    let nicenano_local_bl = esb_bootloader_uf2_image(
+        Nrf52Chip::Nrf52840,
+        "nRF52840-nicenano",
+        "update-nice_nano_bootloader-0.11.3_nosd.uf2",
+        true,
+        &catalog,
+    );
+
+    // Bootloader UF2 is rejected in Application mode.
+    let mut state = FlashState::from_confirmation_preference(true);
+    state.mode = Mode::Esb;
+    state.catalog = Some(catalog.clone());
+    state.targets = vec![promicro_tracker.clone()];
+    state
+        .selected_targets
+        .insert(ota_target_key(&promicro_tracker));
+    state.reconcile_groups(None);
+    let dest = state.destination(Mode::Esb).unwrap();
+    assert!(state.choose_image(&dest, promicro_bl.clone()).is_err());
+
+    // Switching ESB category to Bootloader keeps UF2 category independent,
+    // suppresses automatic internal defaults, and switches remote channel.
+    assert_eq!(state.category, ImageCategory::Application);
+    state.select_esb_category(ImageCategory::Bootloader);
+    assert_eq!(state.category, ImageCategory::Application);
+    assert_eq!(state.esb_category, ImageCategory::Bootloader);
+    assert_eq!(state.channel, SourceChannel::BootloaderRelease);
+    assert!(state.take_internal_default().is_none());
+
+    // Application image is rejected in ESB Bootloader mode.
+    assert!(state.choose_image(&dest, local_image("app.hex")).is_err());
+
+    // Wrong Board-ID is rejected EVEN under Minimal confirmation policy.
+    assert!(state.choose_image(&dest, wrong_board_bl).is_err());
+
+    // ProMicro allows nicenano local bootloader image (unidirectional migration allowlist).
+    assert!(state.choose_image(&dest, nicenano_local_bl).is_ok());
+
+    // Exact ProMicro bootloader image is accepted, Matched, and marked is_esb_bootloader().
+    state.choose_image(&dest, promicro_bl.clone()).unwrap();
+    let groups = plan_ota_groups(&state).unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(
+        groups[0].purpose,
+        EsbImagePurpose::Bootloader(Nrf52Chip::Nrf52840)
+    );
+    let action = Action::EsbGroups(groups);
+    assert!(action.is_esb_bootloader());
+    assert_eq!(
+        action_compatibility(&action, Some(&catalog)),
+        Compatibility::Matched
+    );
+
+    // into_request transfers the validated bootloader_parsed image, never the app parse.
+    let ExecutionRequest::Blocking(UpdateRequest::EsbGroups(exec_groups)) = action.into_request()
+    else {
+        panic!("expected blocking EsbGroups request");
+    };
+    assert_eq!(
+        exec_groups[0].purpose,
+        EsbImagePurpose::Bootloader(Nrf52Chip::Nrf52840)
+    );
+    let exec_image = exec_groups[0].image.as_ref().unwrap();
+    assert_eq!(exec_image.base_address, 0x000f_4000);
+    assert_eq!(
+        exec_image.bootloader.as_ref().unwrap().board_id,
+        "nRF52840-SlimeNRFTracker-ProMicro"
+    );
+
+    // Non-adafruit_uf2 target (mcuboot) is rejected for Bootloader OTA.
+    let mut mcu_state = FlashState::from_confirmation_preference(true);
+    mcu_state.mode = Mode::Esb;
+    mcu_state.catalog = Some(catalog.clone());
+    mcu_state.select_esb_category(ImageCategory::Bootloader);
+    mcu_state.targets = vec![mcuboot_tracker.clone()];
+    mcu_state
+        .selected_targets
+        .insert(ota_target_key(&mcuboot_tracker));
+    mcu_state.reconcile_groups(None);
+    let mcu_dest = mcu_state.destination(Mode::Esb).unwrap();
+    assert!(
+        mcu_state
+            .choose_image(&mcu_dest, promicro_bl.clone())
+            .is_err()
+    );
+
+    // Unmapped board target is rejected EVEN under Minimal policy (cannot bypass board identity).
+    let mut unmapped_tracker = target("r", 2, "aero_pro_uf2/nrf52840");
+    unmapped_tracker.info.bootloader = "adafruit_uf2".into();
+    let mut unmapped_state = FlashState::from_confirmation_preference(true);
+    unmapped_state.mode = Mode::Esb;
+    unmapped_state.catalog = Some(catalog.clone());
+    unmapped_state.select_esb_category(ImageCategory::Bootloader);
+    unmapped_state.targets = vec![unmapped_tracker.clone()];
+    unmapped_state
+        .selected_targets
+        .insert(ota_target_key(&unmapped_tracker));
+    unmapped_state.reconcile_groups(None);
+    let unmapped_dest = unmapped_state.destination(Mode::Esb).unwrap();
+    assert!(
+        unmapped_state
+            .choose_image(&unmapped_dest, promicro_bl)
+            .is_err()
+    );
+
+    // Valid local *_nosd.hex without "bootloader" in filename is accepted under Standard policy.
+    let hex_bytes = {
+        let mut payload = vec![0xffu8; 0x9900];
+        payload[..0x9800].fill(0x00);
+        let boot_start = Nrf52Chip::Nrf52840.bootloader_start();
+        payload[0..4]
+            .copy_from_slice(&(0x2000_0000 + Nrf52Chip::Nrf52840.ram_bytes()).to_le_bytes());
+        payload[4..8].copy_from_slice(&(boot_start + 0x41).to_le_bytes());
+        payload[0x40..0x44].copy_from_slice(&0x4770_bf00u32.to_le_bytes());
+        let banner =
+            b"UF2 Bootloader 0.11.3-slimenrf\r\nBoard-ID: nRF52840-SlimeNRFTracker-ProMicro\r\n";
+        payload[0x200..0x200 + banner.len()].copy_from_slice(banner);
+        for (idx, word) in [
+            0x1e9e_10f1u32,
+            0x2022_7a79,
+            4,
+            4,
+            204,
+            Nrf52Chip::Nrf52840.flash_bytes(),
+            205,
+            Nrf52Chip::Nrf52840.ram_bytes(),
+            208,
+            0x239a_00b3,
+            209,
+            Nrf52Chip::Nrf52840.application_family(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let off = 0x9800 + idx * 4;
+            payload[off..off + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let ihex = |addr: u16, rec_type: u8, data: &[u8]| {
+            let mut body = vec![data.len() as u8, (addr >> 8) as u8, addr as u8, rec_type];
+            body.extend_from_slice(data);
+            let sum: u8 = body.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+            let chk = (!sum).wrapping_add(1);
+            let mut s = String::from(":");
+            for b in body.into_iter().chain([chk]) {
+                s.push_str(&format!("{b:02X}"));
+            }
+            s.push('\n');
+            s
+        };
+        let mut out = String::new();
+        out.push_str(&ihex(0, 4, &((boot_start >> 16) as u16).to_be_bytes()));
+        for (i, chunk) in payload.chunks(16).enumerate() {
+            let addr = boot_start + (i * 16) as u32;
+            out.push_str(&ihex((addr & 0xffff) as u16, 0, chunk));
+        }
+        out.push_str(&ihex(0, 1, &[]));
+        out.into_bytes()
+    };
+    let nosd_hex_img = crate::application::flash::make_image(
+        "slimenrf_promicro_nosd.hex".into(),
+        hex_bytes,
+        "local".into(),
+        "hex-digest".into(),
+        true,
+    );
+    let mut std_state = FlashState::from_confirmation_preference(false);
+    std_state.mode = Mode::Esb;
+    std_state.catalog = Some(catalog);
+    std_state.select_esb_category(ImageCategory::Bootloader);
+    std_state.targets = vec![promicro_tracker.clone()];
+    std_state
+        .selected_targets
+        .insert(ota_target_key(&promicro_tracker));
+    std_state.reconcile_groups(None);
+    let std_dest = std_state.destination(Mode::Esb).unwrap();
+    assert!(std_state.choose_image(&std_dest, nosd_hex_img).is_ok());
+}

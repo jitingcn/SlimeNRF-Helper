@@ -456,6 +456,7 @@ fn cache_tracks_positive_identity_and_update_invalidates_only_affected_targets()
     state.prepare_action_results(&Action::EsbGroups(vec![OtaPlanGroup {
         targets: vec![a.clone()],
         image: local_image("firmware.hex"),
+        purpose: crate::features::firmware::esb_ota::EsbImagePurpose::Application,
     }]));
     let groups = state.esb_auto_query.take_incremental(
         std::iter::once(&receiver),

@@ -38,12 +38,21 @@ const TRACKER_QUERY_FIRST_FRAGMENT: Duration = Duration::from_secs(10);
 const TRACKER_QUERY_RESEND: Duration = Duration::from_millis(1500);
 // Some receivers reset without a COMPLETE status; observation must stay brief.
 const RECEIVER_ACTIVATION_OBSERVATION: Duration = Duration::from_secs(3);
+// Bootloader activation runs Nordic MBR COPY_BL (40 KiB copy + reset + USB re-enumeration).
+const RECEIVER_BOOTLOADER_ACTIVATION_OBSERVATION: Duration = Duration::from_secs(8);
 const PREFLIGHT_QUERY_RETRY_DRAIN: Duration = Duration::from_millis(500);
 const TRACKER_BATCH_RECOVERY: Duration = Duration::from_secs(2);
 // Receiver esb_ota.c retains scoped ABORT tombstones for ten seconds, and
 // connection/esb.c blocks all new radio operations until they expire.
 const ABORT_ADMISSION: Duration = Duration::from_secs(10);
 static ABORT_DEADLINES: Mutex<Vec<(ReceiverEndpoint, Instant)>> = Mutex::new(Vec::new());
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EsbImagePurpose {
+    #[default]
+    Application,
+    Bootloader(firmware::Nrf52Chip),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirmwareInfo {
@@ -54,6 +63,7 @@ pub struct FirmwareInfo {
     pub protocol_version: u8,
     pub board_target: String,
     pub flash_base: u32,
+    pub bootloader_version: Option<String>,
 }
 
 /// Frozen query result; flash revalidates the native interface and every field
@@ -87,6 +97,7 @@ pub struct FlashGroup<'a> {
     pub targets: &'a [Target],
     pub image: &'a FirmwareImage,
     pub board: &'a str,
+    pub purpose: EsbImagePurpose,
 }
 
 trait Transport {
@@ -591,6 +602,20 @@ fn query_with<T: Transport>(
     )
 }
 
+fn firmware_info_matches_preflight(expected: &FirmwareInfo, current: &FirmwareInfo) -> bool {
+    expected.version == current.version
+        && expected.build_date == current.build_date
+        && expected.firmware_size == current.firmware_size
+        && expected.bootloader == current.bootloader
+        && expected.protocol_version == current.protocol_version
+        && expected.board_target == current.board_target
+        && expected.flash_base == current.flash_base
+        && match (&expected.bootloader_version, &current.bootloader_version) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+}
+
 fn collect_query_info<T: Transport>(
     session: &mut Session<'_, T>,
     pending: &mut [PendingQuery],
@@ -671,14 +696,17 @@ fn collect_query_info<T: Transport>(
                         deadline = received_at + QUERY_TIMEOUT;
                     }
                     started = true;
-                    if tracker {
-                        relay_complete = false;
-                    }
-                } else if fragment == INFO_TRAILER
-                    && (!tracker || record[3..].iter().all(|byte| *byte == 0))
-                {
-                    // The CRC is in chunk 4; the empty sixth chunk ends the relay.
+                    relay_complete = false;
+                } else if fragment == INFO_TRAILER && started && valid_info_trailer(record) {
+                    // The CRC is in chunk 4; chunk 5 ends the burst and may carry
+                    // the tagged [0xB1, maj, min, pat] UF2 bootloader version.
                     relay_complete = true;
+                    if let Some(Ok(info)) = entry.info.as_mut()
+                        && info.bootloader_version.is_none()
+                        && let Some(version) = parse_bootloader_version(record)
+                    {
+                        info.bootloader_version = Some(version);
+                    }
                 } else {
                     continue;
                 }
@@ -874,7 +902,12 @@ fn query_with_purpose<T: Transport>(
     Ok(result)
 }
 
-fn validate_target(target: &Target, image: &FirmwareImage, board: &str) -> Result<(), String> {
+fn validate_target(
+    target: &Target,
+    image: &FirmwareImage,
+    board: &str,
+    purpose: EsbImagePurpose,
+) -> Result<(), String> {
     if target.id != RECEIVER_ID && target.id as usize >= SLOTS {
         return Err("Invalid ESB target slot".into());
     }
@@ -889,6 +922,52 @@ fn validate_target(target: &Target, image: &FirmwareImage, board: &str) -> Resul
             "Unsupported ESB OTA protocol {}",
             target.info.protocol_version
         ));
+    }
+    match purpose {
+        EsbImagePurpose::Bootloader(chip) => {
+            if target.info.bootloader != "adafruit_uf2" {
+                return Err(
+                    "Bootloader OTA is only supported on devices running Adafruit UF2 bootloader"
+                        .into(),
+                );
+            }
+            if image.mcuboot {
+                return Err(
+                    "Bootloader OTA requires a nosd UF2 or HEX bootloader image, not MCUboot BIN"
+                        .into(),
+                );
+            }
+            let Some(bl) = image.bootloader.as_ref() else {
+                return Err("Bootloader OTA requires a validated bootloader image".into());
+            };
+            if bl.chip != chip {
+                return Err(format!(
+                    "Bootloader image chip {:?} does not match target chip {:?}",
+                    bl.chip, chip
+                ));
+            }
+            if image.base_address != chip.bootloader_start() {
+                return Err(format!(
+                    "Bootloader image base {:#010x} does not match {:?} bootloader address {:#010x}",
+                    image.base_address,
+                    chip,
+                    chip.bootloader_start()
+                ));
+            }
+            let max_size = chip.bootloader_size() as usize;
+            if image.data.len() < 0x9810 || image.data.len() > max_size {
+                return Err(format!(
+                    "Bootloader image size {} is outside the valid 40 KiB layout",
+                    image.data.len()
+                ));
+            }
+            return Ok(());
+        }
+        EsbImagePurpose::Application => {
+            if image.bootloader.is_some() {
+                return Err("Bootloader image cannot be flashed as an application update".into());
+            }
+        }
     }
     match target.info.bootloader.as_str() {
         "nrf5_opendfu" => return Err("nRF5 OpenDFU protects application flash; use serial OpenDFU (HEX/Secure DFU), not ESB self-update".into()),
@@ -990,6 +1069,7 @@ fn validate_selection(
     targets: &[Target],
     image: &FirmwareImage,
     board: &str,
+    purpose: EsbImagePurpose,
 ) -> Result<(), String> {
     let first = targets.first().ok_or("No ESB targets selected")?;
     let mut ids = HashSet::new();
@@ -1006,7 +1086,7 @@ fn validate_selection(
         if target.id == RECEIVER_ID && targets.len() != 1 {
             return Err("Receiver self-update cannot run together with tracker updates".into());
         }
-        validate_target(target, image, board)?;
+        validate_target(target, image, board, purpose)?;
     }
     let mcuboot_magic = image.data.get(..4) == Some(0x96f3b83du32.to_le_bytes().as_slice());
     if image.mcuboot != mcuboot_magic || (image.mcuboot && image.base_address != 0) {
@@ -1028,7 +1108,7 @@ fn validate_groups(groups: &[&FlashGroup<'_>]) -> Result<(), String> {
         .ok_or("No ESB targets selected")?;
     let mut ids = HashSet::new();
     for group in groups {
-        validate_selection(group.targets, group.image, group.board)?;
+        validate_selection(group.targets, group.image, group.board, group.purpose)?;
         for target in group.targets {
             if target.receiver.key != first.receiver.key
                 || target.receiver.path != first.receiver.path
@@ -1052,12 +1132,19 @@ fn flash_with<T: Transport>(
     board: &str,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Vec<TargetOutcome>, String> {
+    let purpose = image
+        .bootloader
+        .as_ref()
+        .map_or(EsbImagePurpose::Application, |bl| {
+            EsbImagePurpose::Bootloader(bl.chip)
+        });
     flash_groups_with(
         session,
         &[&FlashGroup {
             targets,
             image,
             board,
+            purpose,
         }],
         progress,
     )
@@ -1121,6 +1208,7 @@ fn flash_validated<T: Transport>(
                     image,
                     board: group.board,
                     parallel: if targets[first].id != RECEIVER_ID
+                        && group.purpose == EsbImagePurpose::Application
                         && group.board.contains("nrf52840")
                     {
                         2
@@ -1174,7 +1262,7 @@ fn flash_validated<T: Transport>(
                         target.id,
                         target.address.as_deref(),
                     )?;
-                    if current != target.info {
+                    if !firmware_info_matches_preflight(&target.info, &current) {
                         return Err(format!(
                             "Target {} firmware/identity changed since confirmation; query again",
                             target.id
@@ -1240,7 +1328,7 @@ fn flash_validated<T: Transport>(
             let validated = session
                 .query_info(&target.receiver, target.id, None)
                 .and_then(|current| {
-                    if current == target.info {
+                    if firmware_info_matches_preflight(&target.info, &current) {
                         Ok(())
                     } else {
                         Err(
@@ -2086,7 +2174,12 @@ fn activate_receiver<T: Transport>(
     if let Err(error) = check_cancel(session.cancel).and_then(|()| session.check_identity()) {
         return UpdateOutcome::Failed(error);
     }
-    let deadline = session.io.now() + RECEIVER_ACTIVATION_OBSERVATION;
+    let observation = if image.bootloader.is_some() {
+        RECEIVER_BOOTLOADER_ACTIVATION_OBSERVATION
+    } else {
+        RECEIVER_ACTIVATION_OBSERVATION
+    };
+    let deadline = session.io.now() + observation;
     session.retire(RECEIVER_ID);
     let mut submission = match session.io.write(&command(ACTIVATE, RECEIVER_ID)) {
         Ok(()) => ActivationSubmission::Sent,

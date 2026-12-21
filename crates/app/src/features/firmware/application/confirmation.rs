@@ -102,6 +102,7 @@ impl Workbench {
         let immediate = self.preferences.minimal_firmware_confirmation
             && readiness.as_ref().is_ok_and(|action| {
                 action.is_firmware_update()
+                    && !action.is_esb_bootloader()
                     && planning::action_compatibility(action, self.flash.catalog.as_ref())
                         == Compatibility::Matched
             });
@@ -130,6 +131,7 @@ impl Workbench {
                         Ok(action) => {
                             let matched = this.preferences.minimal_firmware_confirmation
                                 && action.is_firmware_update()
+                                && !action.is_esb_bootloader()
                                 && planning::action_compatibility(
                                     &action,
                                     this.flash.catalog.as_ref(),
@@ -224,6 +226,15 @@ impl Workbench {
             });
         if self.flash.batch_review {
             panel = panel.child(self.uf2_batch_scope(action, cx));
+        }
+        if action.is_esb_bootloader() {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+                    .whitespace_normal()
+                    .child(tr("firmware.confirmation.bootloader_risk")),
+            );
         }
         panel = panel.child(self.flash_confirmation_targets(action, cx));
         if self.flash.review_requires_risk() {
@@ -527,7 +538,7 @@ impl Workbench {
             } else {
                 self.address_label(target.address.as_deref(), label)
             };
-            let details = format!(
+            let mut details = format!(
                 "{}\n{}: {}\n{}: {}",
                 label,
                 tr("firmware.metadata.address"),
@@ -541,6 +552,12 @@ impl Workbench {
                 tr("firmware.metadata.target"),
                 target.info.board_target,
             );
+            if let Some(bl_ver) = target.info.bootloader_version.as_deref() {
+                details.push_str(&format!(
+                    "\n{}: {bl_ver}",
+                    tr("firmware.metadata.bootloader_version")
+                ));
+            }
             chips = chips.child(
                 div()
                     .id(SharedString::from(format!(
@@ -559,6 +576,35 @@ impl Workbench {
                     .child(label),
             );
         }
+        let bootloader_summary = matches!(group.purpose, esb_ota::EsbImagePurpose::Bootloader(_))
+            .then(|| {
+                group
+                    .image
+                    .bootloader_parsed
+                    .as_ref()
+                    .and_then(|parsed| parsed.bootloader.as_ref())
+                    .map(|bl| {
+                        let chip = match bl.chip {
+                            firmware::Nrf52Chip::Nrf52833 => "nRF52833",
+                            firmware::Nrf52Chip::Nrf52840 => "nRF52840",
+                        };
+                        match bl.version.as_deref() {
+                            Some(version) => format!(
+                                "{}: {} · {chip} · {version}",
+                                tr("firmware.metadata.board_id"),
+                                bl.board_id
+                            ),
+                            None => {
+                                format!(
+                                    "{}: {} · {chip}",
+                                    tr("firmware.metadata.board_id"),
+                                    bl.board_id
+                                )
+                            }
+                        }
+                    })
+            })
+            .flatten();
         div()
             .min_w_0()
             .w_full()
@@ -569,6 +615,15 @@ impl Workbench {
             .border_t_1()
             .border_color(cx.theme().border)
             .child(self.flash_image_identity(&group.image, &format!("review-{index}"), cx))
+            .when_some(bootloader_summary, |panel, summary| {
+                panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_normal()
+                        .child(summary),
+                )
+            })
             .when(tracker_count > 0, |panel| {
                 panel.child(
                     div()

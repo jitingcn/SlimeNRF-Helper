@@ -147,6 +147,7 @@ fn tracker(board: &str, slot: u8) -> Target {
             protocol_version: 1,
             board_target: board.into(),
             flash_base: 0x1000,
+            bootloader_version: None,
         },
     }
 }

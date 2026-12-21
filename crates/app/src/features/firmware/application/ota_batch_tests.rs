@@ -47,6 +47,7 @@ fn target(receiver: &str, id: u8, board: &str) -> Target {
             protocol_version: 1,
             board_target: board.into(),
             flash_base: 0x1000,
+            bootloader_version: None,
         },
     }
 }
@@ -96,6 +97,7 @@ fn prepare(state: &mut FlashState, paths: Vec<PathBuf>) -> OtaBatchPrepared {
     prepare_ota_batch(
         paths,
         groups,
+        state.esb_category,
         state.catalog.clone(),
         &AtomicBool::new(false),
     )
@@ -358,6 +360,7 @@ fn defaults_can_arrive_during_picker_but_membership_recreation_and_manual_edits_
     let prepared = prepare_ota_batch(
         vec![a.clone(), b.clone(), c.clone()],
         picker_scope,
+        state.esb_category,
         state.catalog.clone(),
         &AtomicBool::new(false),
     )
@@ -393,6 +396,7 @@ fn defaults_can_arrive_during_picker_but_membership_recreation_and_manual_edits_
     let prepared = prepare_ota_batch(
         vec![a.clone()],
         groups,
+        state.esb_category,
         state.catalog.clone(),
         &AtomicBool::new(false),
     )
@@ -414,6 +418,7 @@ fn defaults_can_arrive_during_picker_but_membership_recreation_and_manual_edits_
     let prepared = prepare_ota_batch(
         vec![a.clone()],
         groups,
+        state.esb_category,
         state.catalog.clone(),
         &AtomicBool::new(false),
     )
@@ -432,6 +437,7 @@ fn defaults_can_arrive_during_picker_but_membership_recreation_and_manual_edits_
     let prepared = prepare_ota_batch(
         vec![a.clone()],
         picker_scope,
+        state.esb_category,
         state.catalog.clone(),
         &AtomicBool::new(false),
     )
@@ -460,6 +466,7 @@ fn accepted_unmatched_batch_suppresses_a_late_internal_default() {
     let prepared = prepare_ota_batch(
         vec![unknown.clone()],
         groups,
+        state.esb_category,
         state.catalog.clone(),
         &AtomicBool::new(false),
     )
@@ -685,6 +692,7 @@ fn bounds_cancellation_and_mixed_file_errors_preserve_other_choices() {
         prepare_ota_batch(
             vec![a.clone()],
             groups,
+            state.esb_category,
             state.catalog.clone(),
             &AtomicBool::new(true)
         )
@@ -708,6 +716,7 @@ fn bounds_cancellation_and_mixed_file_errors_preserve_other_choices() {
         prepare_ota_batch(
             large,
             groups,
+            state.esb_category,
             state.catalog.clone(),
             &AtomicBool::new(false)
         )

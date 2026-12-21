@@ -36,6 +36,7 @@ pub(crate) struct EsbGroup {
     pub targets: Vec<esb_ota::Target>,
     pub image: Option<Arc<firmware::FirmwareImage>>,
     pub file: FileImage,
+    pub purpose: esb_ota::EsbImagePurpose,
 }
 
 impl FileImage {
@@ -221,12 +222,19 @@ pub(crate) fn execute(
                             .info
                             .board_target
                             .as_str(),
+                        purpose: group.purpose,
                     }),
                     None => results.extend(group.targets.iter().map(|target| {
                         (
                             ResultIdentity::Esb(target.clone()),
                             UpdateOutcome::Failed(
-                                "ESB requires UF2, HEX or MCUboot BIN firmware".to_string(),
+                                if matches!(group.purpose, esb_ota::EsbImagePurpose::Bootloader(_))
+                                {
+                                    "ESB bootloader OTA requires a validated nosd UF2 or HEX bootloader image"
+                                } else {
+                                    "ESB requires UF2, HEX or MCUboot BIN firmware"
+                                }
+                                .to_string(),
                             ),
                         )
                     })),

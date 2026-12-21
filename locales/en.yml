@@ -971,6 +971,10 @@ firmware:
     bootloader_mcu_mismatch: "One bootloader image cannot update volumes with different MCUs"
     choose_image_first: "Choose a firmware file first"
     configuration_unavailable: "Configuration unavailable; local files remain available"
+    esb_bootloader_board_mismatch: "Bootloader image Board-ID does not match the selected target board"
+    esb_bootloader_identity_required: "Bootloader OTA requires a mapped target board and MCU"
+    esb_bootloader_image_format: "Bootloader OTA requires a validated nosd UF2 or Intel HEX bootloader image"
+    esb_bootloader_requires_uf2: "Bootloader OTA is only supported on devices running Adafruit UF2 bootloader"
     esb_image_format: "ESB requires UF2, HEX or MCUboot BIN firmware"
     image_method_mismatch: "This image does not match the current firmware category or update method"
     local_file_required: "Choose a firmware file, not a directory or another kind of path."
@@ -1010,7 +1014,9 @@ firmware:
   metadata:
     address: "Address"
     address_unknown: "Address unknown"
+    board_id: "Board-ID"
     bootloader: "Bootloader"
+    bootloader_version: "Bootloader version"
     build_date: "Build date"
     reported_firmware: "Reported firmware"
     target: "Device model"
@@ -1169,6 +1175,7 @@ firmware:
     unrecognized: "Unrecognized device"
     warning: "Opening this port may reset the device. The bootloader command may affect unrelated hardware. Continue only for the intended device."
   source:
+    bootloader_esb_help: "Choose a local bootloader file (update-*_nosd.uf2 or *_nosd.hex) or switch to Remote firmware to download Bootloader releases."
     bundled_help: "Choose bundled firmware or open a firmware file."
     bundled_version_help: "Internal firmware is a fixed bundled version, not necessarily the latest"
     bundled_version_unknown: "Fixed bundled version · Version/build date unavailable"

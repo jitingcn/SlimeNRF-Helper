@@ -179,7 +179,7 @@ fn uf2_bootloader_category_keeps_board_scope_and_is_forbidden_in_ota() {
         false,
         ConfirmationPolicy::Standard
     ));
-    for mode in [Mode::Esb, Mode::Ble, Mode::OpenDfu] {
+    for mode in [Mode::Ble, Mode::OpenDfu] {
         assert!(!firmware_page_matches(
             mode,
             ImageCategory::Bootloader,
@@ -190,6 +190,15 @@ fn uf2_bootloader_category_keeps_board_scope_and_is_forbidden_in_ota() {
             ConfirmationPolicy::Standard
         ));
     }
+    assert!(firmware_page_matches(
+        Mode::Esb,
+        ImageCategory::Bootloader,
+        "maintenance.uf2",
+        &hints,
+        std::iter::empty(),
+        false,
+        ConfirmationPolicy::Standard
+    ));
     let device = target("a", 0, "board");
     assert!(
         validate_ota_image(

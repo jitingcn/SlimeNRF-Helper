@@ -5,7 +5,7 @@ use std::{borrow::Cow, fmt, path::Path};
 
 #[path = "chip.rs"]
 mod chip;
-pub use chip::Nrf52Chip;
+pub use chip::{BootloaderInfo, Nrf52Chip};
 
 /// Broad, actionable categories of firmware image failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,6 +102,8 @@ pub struct FirmwareImage {
     pub crc32: u32,
     /// Whether this is a complete MCUboot update container.
     pub mcuboot: bool,
+    /// Present only for validated Adafruit nRF52 bootloader-only images.
+    pub bootloader: Option<BootloaderInfo>,
 }
 
 /// Metadata from structural UF2 inspection.
@@ -124,6 +126,19 @@ fn image(data: Vec<u8>, base_address: u32, mcuboot: bool) -> FirmwareImage {
         base_address,
         crc32,
         mcuboot,
+        bootloader: None,
+    }
+}
+
+fn bootloader_image(data: Vec<u8>, info: BootloaderInfo) -> FirmwareImage {
+    let base_address = info.chip.bootloader_start();
+    let crc32 = crc32fast::hash(&data);
+    FirmwareImage {
+        data,
+        base_address,
+        crc32,
+        mcuboot: false,
+        bootloader: Some(info),
     }
 }
 
@@ -133,6 +148,42 @@ fn image(data: Vec<u8>, base_address: u32, mcuboot: bool) -> FirmwareImage {
 /// Returns an error if the image format or its contents are invalid.
 pub fn parse_image(name: &str, bytes: &[u8]) -> Result<FirmwareImage, Error> {
     parse_image_inner(name, bytes)
+}
+
+/// Parses and validates a bootloader-only Adafruit nRF52 UF2 or Intel HEX image.
+///
+/// Validation inspects all flash, MBR, and UICR segments before stripping MBR
+/// and UICR records, and extracts the chip layout, CF2 board ID, and embedded
+/// `Board-ID:`. Never falls back to application parsing.
+///
+/// # Errors
+/// Returns an error if the image is not a valid bootloader-only UF2 or HEX.
+pub fn parse_bootloader_image(name: &str, bytes: &[u8]) -> Result<FirmwareImage, Error> {
+    if bytes.is_empty() || bytes.len() > MAX_CONTAINER_SIZE {
+        let kind = if bytes.is_empty() {
+            ErrorKind::Malformed
+        } else {
+            ErrorKind::Limit
+        };
+        return Err(Error::new(kind, "Firmware file is empty or exceeds 16 MiB"));
+    }
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "uf2" => parse_bootloader_uf2(bytes),
+        "hex" | "ihex" => parse_bootloader_hex(bytes),
+        "" if bytes.len() >= 4 && u32le(bytes, 0) == UF2_MAGIC => parse_bootloader_uf2(bytes),
+        "" if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b':') => {
+            parse_bootloader_hex(bytes)
+        }
+        _ => Err(Error::new(
+            ErrorKind::Unsupported,
+            "Bootloader OTA requires a nosd UF2 or Intel HEX image",
+        )),
+    }
 }
 
 fn parse_image_inner(name: &str, bytes: &[u8]) -> Result<FirmwareImage, Error> {
@@ -417,7 +468,26 @@ fn parse_uf2(bytes: &[u8]) -> Result<FirmwareImage, Error> {
     assemble(records)
 }
 
-fn parse_hex(bytes: &[u8]) -> Result<FirmwareImage, Error> {
+fn parse_bootloader_uf2(bytes: &[u8]) -> Result<FirmwareImage, Error> {
+    let (records, metadata) = uf2_records(bytes)?;
+    if metadata.family_id != Some(0xd663_823c) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "Bootloader updates require UF2 family 0xd663823c, not an application image",
+        ));
+    }
+    for &(address, data) in &records {
+        if data.len() != 256 || !address.is_multiple_of(256) {
+            return Err(Error::malformed(
+                "Bootloader UF2 requires aligned 256-byte payloads",
+            ));
+        }
+    }
+    let (data, info) = chip::parse_bootloader_records(&records, true)?;
+    Ok(bootloader_image(data, info))
+}
+
+fn hex_records(bytes: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, Error> {
     let text = std::str::from_utf8(bytes).map_err(|error| {
         Error::with_cause(
             ErrorKind::Malformed,
@@ -502,12 +572,27 @@ fn parse_hex(bytes: &[u8]) -> Result<FirmwareImage, Error> {
     if !eof {
         return Err(Error::malformed("HEX is missing its EOF record"));
     }
+    Ok(records)
+}
+
+fn parse_hex(bytes: &[u8]) -> Result<FirmwareImage, Error> {
+    let records = hex_records(bytes)?;
     assemble(
         records
             .iter()
             .map(|(address, data)| (*address, data.as_slice()))
             .collect(),
     )
+}
+
+fn parse_bootloader_hex(bytes: &[u8]) -> Result<FirmwareImage, Error> {
+    let records = hex_records(bytes)?;
+    let refs: Vec<(u32, &[u8])> = records
+        .iter()
+        .map(|(address, data)| (*address, data.as_slice()))
+        .collect();
+    let (data, info) = chip::parse_bootloader_records(&refs, false)?;
+    Ok(bootloader_image(data, info))
 }
 
 fn assemble(mut records: Vec<(u32, &[u8])>) -> Result<FirmwareImage, Error> {
@@ -666,7 +751,7 @@ fn prepare_for_target_inner(
         };
         return Err(Error::new(kind, "Invalid firmware image size"));
     }
-    if source.mcuboot {
+    if source.mcuboot || source.bootloader.is_some() {
         return Ok(Cow::Borrowed(source));
     }
     if flash_base >= MAX_IMAGE_SIZE as u32 {

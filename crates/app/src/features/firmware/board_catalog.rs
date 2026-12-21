@@ -46,6 +46,17 @@ impl FlashTarget {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EsbBootloaderSpec {
+    pub board_id: String,
+    pub allowed_board_ids: Vec<String>,
+    pub bootloader_board: String,
+    pub mcu: slimenrf_firmware_image::image::Nrf52Chip,
+    pub display_name: String,
+    pub bootloader: Option<Resource>,
+    pub additional_bootloaders: Vec<Resource>,
+}
+
 #[derive(Clone, Debug)]
 pub struct FlashPreset {
     pub key: String,
@@ -210,6 +221,73 @@ impl Catalog {
             [] => Err(format!("No {kind:?} firmware configured for board {board}")),
             _ => Err(format!(
                 "Board alias {board} is ambiguous; use the device's exact board target"
+            )),
+        }
+    }
+
+    /// Resolves a queried ESB target to its unique bootloader board/MCU/Board-ID spec.
+    ///
+    /// Inspects only `board_targets` presets with explicit `bootloader_board` and
+    /// `bootloader_mcu`, preventing legacy or historical duplicate entries from causing
+    /// ambiguity or widening bootloader compatibility.
+    pub fn esb_bootloader_spec(
+        &self,
+        kind: EsbOtaKind,
+        board: &str,
+    ) -> Result<EsbBootloaderSpec, String> {
+        let board = board.trim();
+        if board.is_empty() {
+            return Err("Device did not report a board target".into());
+        }
+        let normalized_board = canonical_board(board);
+        let mut matches = Vec::new();
+        for preset in self.board_targets.values() {
+            let (Some(bootloader_board), Some(mcu)) =
+                (preset.bootloader_board.as_deref(), preset.bootloader_mcu)
+            else {
+                continue;
+            };
+            let exact_target = preset.targets.iter().any(|target| {
+                target.esb_ota_kind == Some(kind)
+                    && canonical_board(target.name.as_deref().unwrap_or(&preset.key))
+                        == normalized_board
+            });
+            let promicro_variant = kind == EsbOtaKind::Tracker
+                && preset.key == "nRF52840-SlimeNRFTracker-ProMicro"
+                && normalized_board.starts_with("promicro_uf2/nrf52840/");
+            let xiao_tracker = kind == EsbOtaKind::Tracker
+                && normalized_board == "xiao_ble/nrf52840"
+                && preset.key == "nRF52840-SeeedXiao-v1";
+            let r3_tracker = kind == EsbOtaKind::Tracker
+                && normalized_board == "slimenrf_r3/nrf52840/uf2"
+                && preset.key == "nRF52840-SlimeNRFTracker-R3";
+            if exact_target || promicro_variant || xiao_tracker || r3_tracker {
+                matches.push((preset, bootloader_board, mcu));
+            }
+        }
+        match matches.as_slice() {
+            [(preset, bootloader_board, mcu)] => {
+                let mut allowed_board_ids = vec![preset.key.clone()];
+                if preset.key == "nRF52840-SlimeNRFTracker-ProMicro"
+                    && normalized_board.starts_with("promicro_uf2/")
+                {
+                    allowed_board_ids.push("nRF52840-nicenano".into());
+                }
+                Ok(EsbBootloaderSpec {
+                    board_id: preset.key.clone(),
+                    allowed_board_ids,
+                    bootloader_board: (*bootloader_board).to_owned(),
+                    mcu: *mcu,
+                    display_name: preset.display_name.clone(),
+                    bootloader: preset.bootloader.clone(),
+                    additional_bootloaders: preset.additional_bootloaders.clone(),
+                })
+            }
+            [] => Err(format!(
+                "No bootloader identity is configured for {kind:?} board {board}"
+            )),
+            _ => Err(format!(
+                "Bootloader board mapping for {kind:?} board {board} is ambiguous"
             )),
         }
     }

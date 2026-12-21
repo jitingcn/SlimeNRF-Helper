@@ -92,6 +92,19 @@ pub(super) fn make_image(
     } else {
         (None, None)
     };
+    let (bootloader_parsed, bootloader_error) = if validation_error.is_some() {
+        (None, validation_error.clone())
+    } else if matches!(extension.as_str(), "uf2" | "hex") {
+        match firmware::parse_bootloader_image(&name, &bytes) {
+            Ok(parsed) => (Some(Arc::new(parsed)), None),
+            Err(error) => (None, Some(error.to_string())),
+        }
+    } else {
+        (
+            None,
+            Some("Bootloader OTA requires a nosd UF2 or Intel HEX image".into()),
+        )
+    };
     Image {
         name,
         bytes: bytes.into(),
@@ -100,6 +113,8 @@ pub(super) fn make_image(
         digest,
         local,
         parsed,
+        bootloader_parsed,
+        bootloader_error,
         hints: Arc::from([]),
         acquisition_policy: source::BootloaderNamePolicy::CanonicalOnly,
         uf2_family,
@@ -157,6 +172,12 @@ fn image_category(variant: &str, hints: &[board_catalog::FirmwareHint]) -> Image
     }
 }
 
+fn is_nosd_hex_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let base = board_catalog::strip_download_suffix(&lower);
+    base.ends_with("_nosd.hex")
+}
+
 pub(super) fn firmware_page_matches<'a>(
     mode: Mode,
     category: ImageCategory,
@@ -168,17 +189,17 @@ pub(super) fn firmware_page_matches<'a>(
 ) -> bool {
     let variant = board_catalog::filename_variant(name);
     let actual_category = image_category(variant, hints);
-    let expected = if mode == Mode::Uf2 {
-        category
-    } else {
-        ImageCategory::Application
+    let expected = match mode {
+        Mode::Uf2 | Mode::Esb => category,
+        Mode::OpenDfu | Mode::Ble => ImageCategory::Application,
     };
     if actual_category != expected {
         return expected == ImageCategory::Bootloader
-            && policy == ConfirmationPolicy::Minimal
             && hints.is_empty()
             && variant == "Standard"
-            && is_uf2_filename(name);
+            && ((mode == Mode::Esb && is_nosd_hex_filename(name))
+                || (policy == ConfirmationPolicy::Minimal
+                    && (is_uf2_filename(name) || (mode == Mode::Esb && is_hex_filename(name)))));
     }
     if actual_category == ImageCategory::Application && policy == ConfirmationPolicy::Standard {
         if !matches!(variant, "Standard" | "DataCollect CDC")
@@ -234,6 +255,17 @@ pub(super) fn firmware_page_matches<'a>(
                 && (policy == ConfirmationPolicy::Minimal || variant == "Standard")
         }
         Mode::Esb => {
+            if expected == ImageCategory::Bootloader {
+                if mcuboot || !(file.ends_with(".uf2") || file.ends_with(".hex") || container) {
+                    return false;
+                }
+                let mut known = false;
+                let compatible = targets.clone().any(|target| {
+                    known = true;
+                    ota_supported(target) && target.info.bootloader == "adafruit_uf2"
+                });
+                return compatible || !known;
+            }
             if mcuboot && !(file.ends_with(".bin") || container) {
                 return false;
             }
@@ -299,6 +331,11 @@ pub(super) fn uf2_preset_matches(
 fn is_uf2_filename(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("uf2"))
+}
+
+fn is_hex_filename(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("hex"))
 }
 
 impl Image {
@@ -478,10 +515,12 @@ impl Workbench {
                 }
             };
             let catalog = self.flash.catalog.clone();
+            let esb_category = self.flash.esb_category;
             self.flash.ota_batch_inflight = true;
             self.flash.ota_batch_cancelled = false;
             self.start_flash_job_for(request.mode, ActivityKind::Preparation, move |cancel, _| {
-                ota_batch::prepare_ota_batch(paths, groups, catalog, cancel).map(Payload::OtaBatch)
+                ota_batch::prepare_ota_batch(paths, groups, esb_category, catalog, cancel)
+                    .map(Payload::OtaBatch)
             });
             if self.flash.job.is_none() {
                 self.flash.ota_batch_inflight = false;
@@ -537,9 +576,10 @@ impl Workbench {
                 .contains(&ota_target_key(target))
                 && self.flash.active_group.as_deref() == Some(ota_assignment_key(target).as_str())
         });
+        let mode = self.flash_mode();
         firmware_page_matches(
-            self.flash_mode(),
-            self.flash.category,
+            mode,
+            self.flash.category_for(mode),
             name,
             hints,
             targets,
@@ -574,18 +614,26 @@ impl Workbench {
                         && self.flash.active_group.as_deref()
                             == Some(ota_assignment_key(target).as_str())
                     {
+                        let kind = if target.id == esb_ota::RECEIVER_ID {
+                            board_catalog::EsbOtaKind::Receiver
+                        } else {
+                            board_catalog::EsbOtaKind::Tracker
+                        };
+                        if self.flash.esb_category == ImageCategory::Bootloader {
+                            if let Some(spec) = self.flash.catalog.as_ref().and_then(|catalog| {
+                                catalog
+                                    .esb_bootloader_spec(kind, &target.info.board_target)
+                                    .ok()
+                            }) {
+                                targets.push((spec.bootloader_board.to_ascii_lowercase(), None));
+                            }
+                            continue;
+                        }
                         let board = board_catalog::canonical_board(&target.info.board_target);
                         if board.is_empty() {
                             continue;
                         }
-                        targets.push((
-                            board,
-                            Some(if target.id == esb_ota::RECEIVER_ID {
-                                board_catalog::EsbOtaKind::Receiver
-                            } else {
-                                board_catalog::EsbOtaKind::Tracker
-                            }),
-                        ));
+                        targets.push((board, Some(kind)));
                     }
                 }
             }

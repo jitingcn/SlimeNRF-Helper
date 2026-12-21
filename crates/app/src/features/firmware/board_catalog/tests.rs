@@ -745,4 +745,86 @@ fn numeric_looking_aliases_cannot_bypass_owned_catalog_text_limits() {
     assert!(error.contains("expanded text"), "{error}");
 }
 
+#[test]
+fn esb_bootloader_spec_resolves_unique_boards_promicro_variants_and_historical_duplicates() {
+    use slimenrf_firmware_image::image::Nrf52Chip;
+
+    let catalog = Catalog::load_embedded().unwrap();
+
+    // Historical duplicates (etee-dongle-receiver, kawazu-tracker) must not create ambiguity.
+    let etee = catalog
+        .esb_bootloader_spec(EsbOtaKind::Receiver, "etee_dongle_uf2/nrf52840")
+        .unwrap();
+    assert_eq!(etee.board_id, "nRF52840-SlimeNRFReceiver-eteeDongle");
+    assert_eq!(etee.bootloader_board, "slimenrf_receiver_eteedongle");
+    assert_eq!(etee.mcu, Nrf52Chip::Nrf52840);
+    assert_eq!(
+        etee.allowed_board_ids,
+        ["nRF52840-SlimeNRFReceiver-eteeDongle"]
+    );
+
+    let kawazu = catalog
+        .esb_bootloader_spec(EsbOtaKind::Tracker, "kawazu_uf2/nrf52833")
+        .unwrap();
+    assert_eq!(kawazu.board_id, "Kawazu");
+    assert_eq!(kawazu.bootloader_board, "kawazu");
+    assert_eq!(kawazu.mcu, Nrf52Chip::Nrf52833);
+
+    // ProMicro tracker variants (including unlisted promicro_uf2/nrf52840/bao) and receiver
+    // resolve to slimenrf_promicro with the approved nicenano migration Board-ID.
+    for (kind, target) in [
+        (EsbOtaKind::Tracker, "promicro_uf2/nrf52840/spi"),
+        (EsbOtaKind::Tracker, "promicro_uf2/nrf52840/bao"),
+        (EsbOtaKind::Receiver, "promicro_uf2/nrf52840"),
+    ] {
+        let spec = catalog.esb_bootloader_spec(kind, target).unwrap();
+        assert_eq!(
+            spec.board_id, "nRF52840-SlimeNRFTracker-ProMicro",
+            "{target}"
+        );
+        assert_eq!(spec.bootloader_board, "slimenrf_promicro", "{target}");
+        assert_eq!(spec.mcu, Nrf52Chip::Nrf52840, "{target}");
+        assert_eq!(
+            spec.allowed_board_ids,
+            ["nRF52840-SlimeNRFTracker-ProMicro", "nRF52840-nicenano"],
+            "{target}"
+        );
+    }
+
+    // XIAO tracker (both wirings share one bootloader) and receiver resolve cleanly.
+    for kind in [EsbOtaKind::Tracker, EsbOtaKind::Receiver] {
+        let xiao = catalog
+            .esb_bootloader_spec(kind, "xiao_ble/nrf52840")
+            .unwrap();
+        assert_eq!(xiao.board_id, "nRF52840-SeeedXiao-v1");
+        assert_eq!(xiao.bootloader_board, "xiao_nrf52840_ble");
+        assert_eq!(xiao.mcu, Nrf52Chip::Nrf52840);
+    }
+
+    // nRF52833 receiver with configured bootloader resolves cleanly.
+    let r33 = catalog
+        .esb_bootloader_spec(EsbOtaKind::Receiver, "sk_cheesecake_recv33/nrf52833/uf2")
+        .unwrap();
+    assert_eq!(r33.board_id, "nRF52833-sorakage-Cheesecake-R33");
+    assert_eq!(r33.bootloader_board, "slimenrf_receiver_cheesecake_r33");
+    assert_eq!(r33.mcu, Nrf52Chip::Nrf52833);
+
+    // Unconfigured boards (no bootloader_board/bootloader_mcu) and wrong-role ProMicro variant return Err.
+    assert!(
+        catalog
+            .esb_bootloader_spec(EsbOtaKind::Receiver, "promicro_uf2/nrf52840/spi")
+            .is_err()
+    );
+    assert!(
+        catalog
+            .esb_bootloader_spec(EsbOtaKind::Receiver, "foxdongle33_uf2/nrf52833")
+            .is_err()
+    );
+    assert!(
+        catalog
+            .esb_bootloader_spec(EsbOtaKind::Tracker, "unknown/nrf52840")
+            .is_err()
+    );
+}
+
 mod version_matching;

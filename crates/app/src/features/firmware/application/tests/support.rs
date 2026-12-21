@@ -24,6 +24,7 @@ pub(super) fn target(receiver: &str, id: u8, board: &str) -> Target {
             protocol_version: 1,
             board_target: board.into(),
             flash_base: 0x1000,
+            bootloader_version: None,
         },
     }
 }

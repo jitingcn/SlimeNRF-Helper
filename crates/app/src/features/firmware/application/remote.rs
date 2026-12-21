@@ -62,11 +62,7 @@ impl FlashState {
     }
 
     fn remote_category_for(&self, mode: Mode) -> ImageCategory {
-        if mode == Mode::Uf2 {
-            self.category
-        } else {
-            ImageCategory::Application
-        }
+        self.category_for(mode)
     }
 
     fn remote_current(&self, mode: Mode) -> bool {
@@ -108,6 +104,44 @@ impl FlashState {
         } else {
             self.application_channel
         };
+    }
+
+    pub(super) fn select_esb_category(&mut self, category: ImageCategory) {
+        if self.esb_category == category {
+            return;
+        }
+        self.esb_category = category;
+        self.clear_review();
+        self.assignments.clear();
+        self.images.clear();
+        self.ota_batch_result = None;
+        self.variant_filter = None;
+        self.source_revision += 1;
+        for state in self.ota_defaults.values_mut() {
+            state.attempted = category == ImageCategory::Bootloader;
+            state.explicit = false;
+            state.error = None;
+        }
+        for epoch in self.group_epochs.values_mut() {
+            epoch.revision += 1;
+        }
+        if self.error_origin == Mode::Esb {
+            self.error = None;
+        }
+        if self.remote_category != category {
+            self.clear_remote();
+            self.remote_category = category;
+            self.channel = if category == ImageCategory::Bootloader {
+                source::SourceChannel::BootloaderRelease
+            } else {
+                self.application_channel
+            };
+        }
+        if self.ota_presentation == OtaPresentation::Configuring
+            && self.ota_step > OtaStep::Firmware
+        {
+            self.ota_step = OtaStep::Firmware;
+        }
     }
 
     pub(super) fn prepare_remote(&mut self, mode: Mode, destination: &ImageDestination) {

@@ -971,6 +971,10 @@ firmware:
     bootloader_mcu_mismatch: "同一引导程序镜像不能更新采用不同 MCU 的卷"
     choose_image_first: "请先选择固件文件"
     configuration_unavailable: "配置不可用；仍可使用本地文件"
+    esb_bootloader_board_mismatch: "引导程序镜像的 Board-ID 与所选目标板型不匹配"
+    esb_bootloader_identity_required: "无线更新引导程序需要已映射的目标板型和 MCU"
+    esb_bootloader_image_format: "无线更新引导程序需要经过校验的 nosd UF2 或 Intel HEX 引导程序镜像"
+    esb_bootloader_requires_uf2: "仅支持运行 Adafruit UF2 引导程序的设备进行无线更新"
     esb_image_format: "ESB 需要 UF2、HEX 或 MCUboot BIN 固件"
     image_method_mismatch: "此镜像与当前固件类别或更新方式不匹配，请重新选择"
     local_file_required: "请选择固件文件，不支持文件夹或其他类型的路径。"
@@ -1010,7 +1014,9 @@ firmware:
   metadata:
     address: "地址"
     address_unknown: "地址未知"
+    board_id: "Board-ID"
     bootloader: "引导程序"
+    bootloader_version: "引导程序版本"
     build_date: "构建日期"
     reported_firmware: "设备上报固件"
     target: "设备型号"
@@ -1169,6 +1175,7 @@ firmware:
     unrecognized: "未识别的设备"
     warning: "打开此串口可能使设备复位，刷机模式命令也可能影响其他硬件。请确认这正是目标设备后再继续。"
   source:
+    bootloader_esb_help: "选择本地引导程序文件（update-*_nosd.uf2 或 *_nosd.hex），或切换到「在线固件」下载引导程序发行版。"
     bundled_help: "选择内置固件，或打开固件文件。"
     bundled_version_help: "内置固件是随软件附带的固定版本，不一定是最新版本"
     bundled_version_unknown: "内置固定版本 · 版本号 / 构建日期未提供"

@@ -92,6 +92,7 @@ fn prepare_operation(this: &mut Workbench, rows: &[(ResultIdentity, UpdateOutcom
         .prepare_action_results(&Action::EsbGroups(vec![OtaPlanGroup {
             targets,
             image: local_image("synthetic.hex"),
+            purpose: crate::features::firmware::esb_ota::EsbImagePurpose::Application,
         }]));
     let mut progress = Progress::stage("");
     progress.ota = rows

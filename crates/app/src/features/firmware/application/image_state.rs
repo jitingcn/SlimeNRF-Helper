@@ -128,8 +128,13 @@ impl FlashState {
                     self.selected_targets.contains(&ota_target_key(target))
                         && ota_assignment_key(target) == *key
                 }) {
-                    validate_ota_image(&image, target, self.confirmation_policy)?;
-                    planning::validate_ota_catalog_mcu(&image, target, self.catalog.as_ref())?;
+                    planning::validate_ota_image_for_category(
+                        &image,
+                        target,
+                        self.esb_category,
+                        self.catalog.as_ref(),
+                        self.confirmation_policy,
+                    )?;
                 }
                 self.assignments.insert(key.clone(), image);
             }
@@ -150,8 +155,13 @@ impl FlashState {
         self.clear_review();
         if let [image] = images.as_slice()
             && image.validation_error.is_none()
-            && (destination != ImageDestination::Global
-                || image.can_auto_select_global(self.category))
+            && match &destination {
+                ImageDestination::Global => image.can_auto_select_global(self.category),
+                ImageDestination::Ota { .. } => {
+                    self.esb_category != ImageCategory::Bootloader
+                        || !image.unclassified_bootloader_source()
+                }
+            }
         {
             // Assignment validates before replacing the current image. A parsed
             // local file can still be incompatible with its frozen OTA group.
@@ -206,12 +216,35 @@ impl FlashState {
             .image_for_bootloader(&target.info.bootloader)
     }
 
+    pub(super) fn esb_bootloader_spec(
+        &self,
+        key: &str,
+    ) -> Result<board_catalog::EsbBootloaderSpec, String> {
+        let target = self
+            .targets
+            .iter()
+            .find(|target| {
+                self.selected_targets.contains(&ota_target_key(target))
+                    && ota_assignment_key(target) == key
+            })
+            .ok_or_else(|| tr("firmware.error.select_target"))?;
+        let kind = if target.id == esb_ota::RECEIVER_ID {
+            board_catalog::EsbOtaKind::Receiver
+        } else {
+            board_catalog::EsbOtaKind::Tracker
+        };
+        self.catalog
+            .as_ref()
+            .ok_or_else(|| tr("firmware.error.configuration_unavailable"))?
+            .esb_bootloader_spec(kind, &target.info.board_target)
+    }
+
     // One attempt per selected group generation, independent of focus and liveness.
     // Catalog loading and all file I/O happen outside rendering.
     pub(super) fn take_internal_default(
         &mut self,
     ) -> Option<(ImageDestination, Result<Resource, String>)> {
-        if self.default_job.is_some() {
+        if self.esb_category == ImageCategory::Bootloader || self.default_job.is_some() {
             return None;
         }
         self.catalog.as_ref()?;
@@ -251,7 +284,8 @@ impl FlashState {
         let Some((destination, _)) = self.default_job.as_ref() else {
             return false;
         };
-        let obsolete = !self.destination_exists(destination)
+        let obsolete = self.esb_category == ImageCategory::Bootloader
+            || !self.destination_exists(destination)
             || matches!(destination, ImageDestination::Ota { key, .. }
                 if self.ota_defaults.get(key).is_none_or(|state| state.explicit));
         let (_, job) = self.default_job.as_mut().unwrap();
@@ -272,7 +306,8 @@ impl FlashState {
         destination: ImageDestination,
         result: Result<Image, String>,
     ) {
-        if !self.destination_exists(&destination) {
+        if self.esb_category == ImageCategory::Bootloader || !self.destination_exists(&destination)
+        {
             return;
         }
         let ImageDestination::Ota { ref key, .. } = destination else {

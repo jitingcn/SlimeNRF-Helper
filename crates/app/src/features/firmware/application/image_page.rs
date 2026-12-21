@@ -11,7 +11,7 @@ impl FlashState {
         targets: &[FirmwareFilterTarget],
         variant: &str,
     ) -> bool {
-        !(mode == Mode::Uf2 && self.category == ImageCategory::Bootloader)
+        self.category_for(mode) != ImageCategory::Bootloader
             && (variant != "DataCollect CDC"
                 || targets.is_empty()
                 || targets
@@ -293,6 +293,52 @@ impl Workbench {
     }
 
     #[inline(never)]
+    pub(super) fn flash_esb_categories(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = flash_panel(cx);
+        let mut tabs = div().min_w_0().flex().flex_wrap().gap_2();
+        for (index, (category, label)) in [
+            (ImageCategory::Application, "firmware.category.application"),
+            (ImageCategory::Bootloader, "firmware.category.bootloader"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(
+                context_button(
+                    Button::new(("esb-firmware-category", index))
+                        .label(tr(label))
+                        .disabled(self.flash.busy()),
+                    self.flash.esb_category == category,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.flash.select_esb_category(category);
+                    cx.notify();
+                })),
+            );
+        }
+        panel = panel.child(tabs);
+        if self.flash.esb_category == ImageCategory::Bootloader {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+                    .whitespace_normal()
+                    .child(tr("firmware.confirmation.bootloader_risk")),
+            );
+        } else {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal()
+                    .child(tr("firmware.category.application_help")),
+            );
+        }
+        panel.into_any_element()
+    }
+
+    #[inline(never)]
     fn flash_image_details(&self, image: &Image, cx: &App) -> AnyElement {
         let mut details = div().flex().flex_col().gap_2();
         details = details.child(self.flash_image_identity(image, "chosen", cx));
@@ -319,6 +365,45 @@ impl Workbench {
                         } else {
                             "firmware.compatibility.unknown"
                         })),
+                );
+            }
+        }
+        if self.flash_mode() == Mode::Esb && self.flash.esb_category == ImageCategory::Bootloader {
+            if let Some(bl) = image
+                .bootloader_parsed
+                .as_ref()
+                .and_then(|parsed| parsed.bootloader.as_ref())
+            {
+                let chip = match bl.chip {
+                    firmware::Nrf52Chip::Nrf52833 => "nRF52833",
+                    firmware::Nrf52Chip::Nrf52840 => "nRF52840",
+                };
+                let label = match bl.version.as_deref() {
+                    Some(version) => format!(
+                        "{}: {} · {chip} · {version}",
+                        tr("firmware.metadata.board_id"),
+                        bl.board_id
+                    ),
+                    None => format!(
+                        "{}: {} · {chip}",
+                        tr("firmware.metadata.board_id"),
+                        bl.board_id
+                    ),
+                };
+                details = details.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_normal()
+                        .child(label),
+                );
+            } else if let Some(error) = &image.bootloader_error {
+                details = details.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().warning)
+                        .whitespace_normal()
+                        .child(error.clone()),
                 );
             }
         }
@@ -790,6 +875,64 @@ impl Workbench {
             return div().into_any_element();
         };
         let mut panel = div().flex().flex_col().gap_2().min_w_0();
+        if self.flash.esb_category == ImageCategory::Bootloader {
+            match self.flash.esb_bootloader_spec(key) {
+                Ok(spec) => {
+                    let mut shown = false;
+                    if let Some(resource) = &spec.bootloader
+                        && let Some(button) = self.flash_configured_button(
+                            "ota-internal-bootloader".into(),
+                            format!(
+                                "{} · {}",
+                                tr("firmware.source.configured_bootloader"),
+                                spec.display_name
+                            )
+                            .into(),
+                            resource,
+                            cx,
+                        )
+                    {
+                        panel = panel.child(button);
+                        shown = true;
+                    }
+                    for (index, resource) in spec.additional_bootloaders.iter().enumerate() {
+                        if let Some(button) = self.flash_configured_button(
+                            ("ota-configured-bootloader", index).into(),
+                            format!(
+                                "{} · {}",
+                                tr("firmware.source.configured_bootloader"),
+                                spec.display_name
+                            )
+                            .into(),
+                            resource,
+                            cx,
+                        ) {
+                            panel = panel.child(button);
+                            shown = true;
+                        }
+                    }
+                    if !shown {
+                        panel = panel.child(
+                            div()
+                                .text_xs()
+                                .whitespace_normal()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(tr("firmware.source.bootloader_esb_help")),
+                        );
+                    }
+                }
+                Err(error) => {
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .whitespace_normal()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(error),
+                    );
+                }
+            }
+            return panel.into_any_element();
+        }
         let path = self.flash.internal_image_resource(key);
         if path
             .as_ref()

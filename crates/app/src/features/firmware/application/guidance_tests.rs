@@ -20,6 +20,7 @@ fn target(id: u8, protocol_version: u8, bootloader: &str) -> Target {
             protocol_version,
             board_target: "Holyiot".into(),
             flash_base: 0x1000,
+            bootloader_version: None,
         },
     }
 }

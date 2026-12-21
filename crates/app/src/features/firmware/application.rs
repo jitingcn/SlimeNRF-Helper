@@ -129,6 +129,8 @@ pub(super) struct Image {
     digest: String,
     local: bool,
     parsed: Option<Arc<firmware::FirmwareImage>>,
+    bootloader_parsed: Option<Arc<firmware::FirmwareImage>>,
+    bootloader_error: Option<String>,
     hints: Arc<[board_catalog::FirmwareHint]>,
     acquisition_policy: source::BootloaderNamePolicy,
     uf2_family: Option<u32>,
@@ -146,7 +148,7 @@ enum Mode {
     Ble,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ImageCategory {
     #[default]
     Application,
@@ -296,6 +298,7 @@ struct OtaCounts {
 pub(super) struct OtaPlanGroup {
     pub(super) targets: Vec<esb_ota::Target>,
     pub(super) image: Image,
+    pub(super) purpose: esb_ota::EsbImagePurpose,
 }
 
 pub(super) struct OtaAssignmentView {
@@ -444,6 +447,7 @@ pub(super) struct FlashState {
     tracker_snapshot: HashMap<String, Vec<TrackerLink>>,
     invalidated_query_receivers: BTreeSet<String>,
     category: ImageCategory,
+    esb_category: ImageCategory,
     pub(super) targets: Vec<esb_ota::Target>,
     selected_targets: BTreeSet<String>,
     tracker_selection: BTreeSet<String>,
@@ -530,6 +534,7 @@ impl Default for FlashState {
             tracker_snapshot: HashMap::new(),
             invalidated_query_receivers: BTreeSet::new(),
             category: ImageCategory::Application,
+            esb_category: ImageCategory::Application,
             targets: vec![],
             selected_targets: BTreeSet::new(),
             tracker_selection: BTreeSet::new(),
@@ -678,6 +683,12 @@ impl Action {
         )
     }
 
+    pub(super) fn is_esb_bootloader(&self) -> bool {
+        matches!(self, Self::EsbGroups(groups) if groups.iter().any(|group| {
+            matches!(group.purpose, esb_ota::EsbImagePurpose::Bootloader(_))
+        }))
+    }
+
     fn same_update(&self, other: &Self) -> bool {
         fn same_image(left: &Image, right: &Image) -> bool {
             Arc::ptr_eq(&left.bytes, &right.bytes)
@@ -687,6 +698,12 @@ impl Action {
                     (None, None) => true,
                     _ => false,
                 })
+                && (match (&left.bootloader_parsed, &right.bootloader_parsed) {
+                    (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                    (None, None) => true,
+                    _ => false,
+                })
+                && left.bootloader_error == right.bootloader_error
                 && left.name == right.name
                 && left.digest == right.digest
                 && left.provenance == right.provenance
@@ -735,7 +752,8 @@ impl Action {
             (Self::EsbGroups(left), Self::EsbGroups(right)) => {
                 left.len() == right.len()
                     && left.iter().zip(right).all(|(left, right)| {
-                        same_image(&left.image, &right.image)
+                        left.purpose == right.purpose
+                            && same_image(&left.image, &right.image)
                             && left.targets.len() == right.targets.len()
                             && left
                                 .targets
@@ -768,6 +786,14 @@ impl ActivityKind {
 }
 
 impl FlashState {
+    fn category_for(&self, mode: Mode) -> ImageCategory {
+        match mode {
+            Mode::Uf2 => self.category,
+            Mode::Esb => self.esb_category,
+            Mode::OpenDfu | Mode::Ble => ImageCategory::Application,
+        }
+    }
+
     pub(in crate::application) fn from_confirmation_preference(minimal: bool) -> Self {
         let mut state = Self::default();
         state.set_confirmation_policy(minimal);

@@ -448,6 +448,7 @@ mod tests {
             protocol_version: 1,
             board_target: "wrong-device-board".into(),
             flash_base: 0,
+            bootloader_version: None,
         };
         let targets = vec![
             Target {

@@ -9,6 +9,12 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Added
+
+- Wireless ESB/HID OTA now supports updating the Adafruit UF2 bootloader on compatible nRF52 devices (`Application firmware` / `Bootloader firmware` selector in the wireless firmware step, independent of the wired UF2 page).
+- Wireless `FW_INFO` queries parse and display the optional tagged UF2 bootloader version carried in chunk 5 (`0xB1`), while remaining compatible with legacy 66-byte devices.
+- Bootloader OTA validates nosd UF2 and Intel HEX images (vectors, UICR, CF2 chip layout, and single embedded `Board-ID`), resolves target board mappings, suppresses automatic defaults, and always requires explicit confirmation with the bootloader risk notice even when minimal confirmation is enabled.
+
 ## [0.7.4] - 2026-12-14
 
 ### Changed

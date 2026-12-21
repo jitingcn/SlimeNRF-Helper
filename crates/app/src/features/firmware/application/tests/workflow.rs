@@ -661,18 +661,22 @@ fn confirmation_keeps_receivers_and_same_named_firmware_assignments_distinct() {
         OtaPlanGroup {
             targets: vec![target("receiver-a", 0, "board-a")],
             image: first_image.clone(),
+            purpose: crate::features::firmware::esb_ota::EsbImagePurpose::Application,
         },
         OtaPlanGroup {
             targets: vec![target("receiver-b", 0, "board-a")],
             image: first_image,
+            purpose: crate::features::firmware::esb_ota::EsbImagePurpose::Application,
         },
         OtaPlanGroup {
             targets: vec![target("receiver-a", 1, "board-b")],
             image: second_image.clone(),
+            purpose: crate::features::firmware::esb_ota::EsbImagePurpose::Application,
         },
         OtaPlanGroup {
             targets: vec![target("receiver-a", RECEIVER_ID, "receiver-board")],
             image: second_image,
+            purpose: crate::features::firmware::esb_ota::EsbImagePurpose::Application,
         },
     ];
     let receivers = ota_confirmation_receivers(&groups);

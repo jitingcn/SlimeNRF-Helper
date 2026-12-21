@@ -5,6 +5,7 @@ use slimenrf_firmware_image::image::FirmwareImage;
 pub(super) const QUERY: u8 = 0xf0;
 pub(super) const INFO: u8 = 0xf1;
 pub(super) const INFO_TRAILER: u8 = 5;
+pub(super) const INFO_UF2_TAG: u8 = 0xb1;
 pub(super) const BEGIN: u8 = 0xf2;
 pub(super) const DATA: u8 = 0xf3;
 pub(super) const STATUS: u8 = 0xf4;
@@ -116,11 +117,25 @@ impl Status {
     }
 }
 
-// FW_INFO is a 66-byte ESB packet, not a single 16-byte HID record.
-// Five chunks carry bytes 2..66; the sixth emitted chunk is empty.
+pub(super) fn valid_info_trailer(record: &[u8; 16]) -> bool {
+    record[3..].iter().all(|&byte| byte == 0)
+        || (record[3] == INFO_UF2_TAG && record[7..].iter().all(|&byte| byte == 0))
+}
+
+pub(super) fn parse_bootloader_version(record: &[u8; 16]) -> Option<String> {
+    (record[3] == INFO_UF2_TAG
+        && record[7..].iter().all(|&byte| byte == 0)
+        && (record[4] != 0 || record[5] != 0 || record[6] != 0))
+        .then(|| format!("{}.{}.{}", record[4], record[5], record[6]))
+}
+
+// FW_INFO is a 66-byte ESB packet (optionally 71 bytes with chunk 5 tagged 0xB1).
+// Five chunks carry bytes 2..66; the sixth emitted chunk is either all-zero (legacy)
+// or carries [0xB1, maj, min, pat] in record[3..7] followed by zero padding.
 pub(super) struct InfoChunks {
     bytes: [u8; 66],
     seen: u8,
+    bootloader_version: Option<String>,
 }
 
 impl InfoChunks {
@@ -128,7 +143,11 @@ impl InfoChunks {
         let mut bytes = [0; 66];
         bytes[0] = 0x22;
         bytes[1] = id;
-        Self { bytes, seen: 0 }
+        Self {
+            bytes,
+            seen: 0,
+            bootloader_version: None,
+        }
     }
 
     pub fn push_tracker(&mut self, record: &[u8; 16]) -> Result<Option<FirmwareInfo>, String> {
@@ -141,6 +160,7 @@ impl InfoChunks {
         let prefix = (1_u8 << fragment) - 1;
         if fragment == 0 || fragment == INFO_TRAILER || self.seen < prefix {
             self.seen = 0;
+            self.bootloader_version = None;
         }
         if self.seen == prefix {
             self.push_payload(record)
@@ -150,8 +170,17 @@ impl InfoChunks {
     }
 
     pub fn push(&mut self, record: &[u8; 16]) -> Result<Option<FirmwareInfo>, String> {
-        if record[0] != INFO || record[1] != self.bytes[1] || record[2] >= INFO_TRAILER {
+        if record[0] != INFO || record[1] != self.bytes[1] || record[2] > INFO_TRAILER {
             return Ok(None);
+        }
+        if record[2] == INFO_TRAILER {
+            if valid_info_trailer(record) {
+                self.bootloader_version = parse_bootloader_version(record);
+            }
+            return Ok(None);
+        }
+        if record[2] == 0 {
+            self.bootloader_version = None;
         }
         self.push_payload(record)
     }
@@ -197,6 +226,7 @@ impl InfoChunks {
             protocol_version: b[14],
             board_target: board.into(),
             flash_base: u16::from_be_bytes([b[63], b[64]]) as u32 * 4096,
+            bootloader_version: self.bootloader_version.clone(),
         }))
     }
 }

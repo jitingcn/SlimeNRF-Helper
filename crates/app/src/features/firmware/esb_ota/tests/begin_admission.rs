@@ -1,7 +1,8 @@
 use super::super::ReceiverOpenError;
 use super::{
-    ABORT, ACTIVATE, BEGIN, DATA, Emulator, FlashGroup, RECEIVER_ID, STATUS, Session, Transport,
-    VERIFY, failure, flash_groups_with, flash_with, image, info, status, target,
+    ABORT, ACTIVATE, BEGIN, DATA, Emulator, EsbImagePurpose, FlashGroup, RECEIVER_ID, STATUS,
+    Session, Transport, VERIFY, failure, flash_groups_with, flash_with, image, info, status,
+    target,
 };
 use crate::update::{
     OtaFailure, OtaFailureKind, OtaPhase, OtaProgressError, OtaStatusPhase, UpdateOutcome,
@@ -131,16 +132,19 @@ fn missing_begin_blocks_shared_data_in_this_batch_and_later_images_even_if_abort
             targets: &[target(RECEIVER_ID)],
             image: &later,
             board: "test/nrf52840",
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &[target(0), target(1)],
             image: &first,
             board: "test/nrf52840",
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &[target(2)],
             image: &later,
             board: "test/nrf52840",
+            purpose: EsbImagePurpose::Application,
         },
     ];
     let outcomes = flash_groups_with(

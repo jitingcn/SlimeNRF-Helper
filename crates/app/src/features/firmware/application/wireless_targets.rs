@@ -73,6 +73,23 @@ fn flash_firmware_metadata(
                 .child(text),
         );
     }
+    if advanced && let Some(bl_ver) = target.info.bootloader_version.as_deref() {
+        let label = "firmware.metadata.bootloader_version";
+        let text = format!("{}: {bl_ver}", tr(label));
+        let tooltip = text.clone();
+        panel = panel.child(
+            div()
+                .id(SharedString::from(format!(
+                    "ota-metadata-{}-{}-{label}",
+                    target.receiver.key, target.id
+                )))
+                .min_w_0()
+                .w_full()
+                .whitespace_normal()
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .child(text),
+        );
+    }
     panel.into_any_element()
 }
 

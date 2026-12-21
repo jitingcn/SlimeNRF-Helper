@@ -78,6 +78,7 @@ impl OtaBatchGroup {
 }
 
 pub(in crate::application) struct OtaBatchPrepared {
+    category: ImageCategory,
     groups: Vec<OtaBatchGroup>,
     files: Vec<PreparedFile>,
 }
@@ -206,6 +207,9 @@ impl FlashState {
     }
 
     pub(super) fn apply_ota_batch(&mut self, prepared: OtaBatchPrepared) {
+        if prepared.category != self.esb_category {
+            return;
+        }
         let mut counts = vec![0usize; prepared.groups.len()];
         for file in &prepared.files {
             let mut eligible = file.candidates.iter().filter(|(_, valid)| valid.is_ok());
@@ -295,6 +299,7 @@ pub(super) fn distinct_batch_paths(
 pub(super) fn prepare_ota_batch(
     paths: Vec<PathBuf>,
     groups: Vec<OtaBatchGroup>,
+    category: ImageCategory,
     catalog: Option<board_catalog::Catalog>,
     cancel: &AtomicBool,
 ) -> Result<OtaBatchPrepared, String> {
@@ -371,11 +376,23 @@ pub(super) fn prepare_ota_batch(
             if let Some(error) = image.validation_error.take() {
                 return Err(error);
             }
-            if image.parsed.is_none() {
-                return Err(tr("firmware.error.esb_image_format"));
-            }
-            if let Some(error) = image.uf2_application_error.as_ref() {
-                return Err(error.clone());
+            if category == ImageCategory::Bootloader {
+                if image.bootloader_parsed.is_none() {
+                    return Err(image
+                        .bootloader_error
+                        .clone()
+                        .unwrap_or_else(|| tr("firmware.error.esb_bootloader_image_format")));
+                }
+            } else {
+                if image.parsed.is_none() {
+                    return Err(tr("firmware.error.esb_image_format"));
+                }
+                if image.bootloader_parsed.is_some() {
+                    return Err(tr("firmware.error.image_method_mismatch"));
+                }
+                if let Some(error) = image.uf2_application_error.as_ref() {
+                    return Err(error.clone());
+                }
             }
             if let Some(catalog) = &catalog {
                 image.hints = catalog.match_filename(&image.name).into();
@@ -389,7 +406,55 @@ pub(super) fn prepare_ota_batch(
             Err(_) if cancel.load(Ordering::Acquire) => return Err("Cancelled".into()),
             Err(error) => file.error = Some(error),
             Ok(image) => {
-                if image.hints.len() != 1 || image.hints[0].kind.is_none() {
+                if category == ImageCategory::Bootloader {
+                    let Some(bl) = image
+                        .bootloader_parsed
+                        .as_ref()
+                        .and_then(|parsed| parsed.bootloader.as_ref())
+                    else {
+                        file.error = Some(tr("firmware.error.esb_bootloader_image_format"));
+                        files.push(file);
+                        continue;
+                    };
+                    let Some(catalog_ref) = catalog.as_ref() else {
+                        file.unknown = true;
+                        file.image = Some(image);
+                        files.push(file);
+                        continue;
+                    };
+                    for (index, group) in groups.iter().enumerate() {
+                        let first = &group.targets[0];
+                        let kind = if first.id == esb_ota::RECEIVER_ID {
+                            board_catalog::EsbOtaKind::Receiver
+                        } else {
+                            board_catalog::EsbOtaKind::Tracker
+                        };
+                        let Ok(spec) =
+                            catalog_ref.esb_bootloader_spec(kind, &first.info.board_target)
+                        else {
+                            continue;
+                        };
+                        if bl.chip != spec.mcu
+                            || !spec
+                                .allowed_board_ids
+                                .iter()
+                                .any(|allowed| allowed == &bl.board_id)
+                        {
+                            continue;
+                        }
+                        let result = group.targets.iter().try_for_each(|target| {
+                            planning::validate_ota_image_for_category(
+                                &image,
+                                target,
+                                ImageCategory::Bootloader,
+                                Some(catalog_ref),
+                                ConfirmationPolicy::Standard,
+                            )
+                            .map(|_| ())
+                        });
+                        file.candidates.push((index, result));
+                    }
+                } else if image.hints.len() != 1 || image.hints[0].kind.is_none() {
                     file.unknown = true;
                 } else {
                     let hint = &image.hints[0];
@@ -425,7 +490,11 @@ pub(super) fn prepare_ota_batch(
     if cancel.load(Ordering::Acquire) {
         return Err("Cancelled".into());
     }
-    Ok(OtaBatchPrepared { groups, files })
+    Ok(OtaBatchPrepared {
+        category,
+        groups,
+        files,
+    })
 }
 
 impl Workbench {

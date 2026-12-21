@@ -28,11 +28,17 @@ impl Action {
                     .into_iter()
                     .map(|group| {
                         let mut image = group.image;
-                        let parsed = image.parsed.take();
+                        let parsed = match group.purpose {
+                            esb_ota::EsbImagePurpose::Application => image.parsed.take(),
+                            esb_ota::EsbImagePurpose::Bootloader(_) => {
+                                image.bootloader_parsed.take()
+                            }
+                        };
                         firmware_update::EsbGroup {
                             targets: group.targets,
                             image: parsed,
                             file: image.into_file(),
+                            purpose: group.purpose,
                         }
                     })
                     .collect(),

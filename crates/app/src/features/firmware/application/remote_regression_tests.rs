@@ -476,7 +476,7 @@ fn bootloader_ci_exact_board_container_is_visible_only_for_uf2_bootloader() {
                         true,
                         policy,
                     ),
-                    mode == Mode::Uf2 && category == ImageCategory::Bootloader,
+                    matches!(mode, Mode::Uf2 | Mode::Esb) && category == ImageCategory::Bootloader,
                 );
             }
         }
@@ -667,6 +667,7 @@ fn chrysalis_tracker() -> crate::features::firmware::esb_ota::Target {
             protocol_version: 1,
             board_target: "promicro_uf2/nrf52840/chrysalis".into(),
             flash_base: 0x1000,
+            bootloader_version: None,
         },
     }
 }

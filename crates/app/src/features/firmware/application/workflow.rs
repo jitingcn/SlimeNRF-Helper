@@ -81,8 +81,13 @@ impl FlashState {
                 .assignments
                 .get(&ota_assignment_key(target))
                 .ok_or_else(|| tr("firmware.error.assign_every_group"))?;
-            validate_ota_image(image, target, self.confirmation_policy)?;
-            planning::validate_ota_catalog_mcu(image, target, self.catalog.as_ref())?;
+            planning::validate_ota_image_for_category(
+                image,
+                target,
+                self.esb_category,
+                self.catalog.as_ref(),
+                self.confirmation_policy,
+            )?;
         }
         Ok(())
     }
@@ -349,11 +354,21 @@ impl Workbench {
             .w_full()
             .flex_shrink_0()
             .flex()
-            .flex_wrap()
-            .items_start()
+            .flex_col()
             .gap_3()
-            .child(selector)
-            .child(chooser)
+            .child(self.flash_esb_categories(cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_3()
+                    .child(selector)
+                    .child(chooser),
+            )
             .into_any_element()
     }
 
@@ -461,10 +476,12 @@ impl Workbench {
         };
         let rendered_action = if self.flash.ota_step == OtaStep::Mapping
             && self.preferences.minimal_firmware_confirmation
+            && self.flash.esb_category == ImageCategory::Application
         {
             self.selected_flash_action().ok().filter(|action| {
-                planning::action_compatibility(action, self.flash.catalog.as_ref())
-                    == Compatibility::Matched
+                !action.is_esb_bootloader()
+                    && planning::action_compatibility(action, self.flash.catalog.as_ref())
+                        == Compatibility::Matched
             })
         } else {
             None
@@ -512,6 +529,7 @@ impl Workbench {
                                 if immediate
                                     && rendered_source_revision == this.flash.source_revision
                                     && this.preferences.minimal_firmware_confirmation
+                                    && !action.is_esb_bootloader()
                                     && rendered_action
                                         .as_ref()
                                         .is_some_and(|shown| shown.same_update(&action))
@@ -572,7 +590,14 @@ impl Workbench {
             let compatibility = self.flash.assignments.get(&assignment).map(|image| {
                 targets
                     .iter()
-                    .map(|target| planning::ota_compatibility(image, target))
+                    .map(|target| match self.flash.esb_category {
+                        ImageCategory::Application => planning::ota_compatibility(image, target),
+                        ImageCategory::Bootloader => planning::ota_bootloader_compatibility(
+                            image,
+                            target,
+                            self.flash.catalog.as_ref(),
+                        ),
+                    })
                     .max()
                     .unwrap_or(Compatibility::Unknown)
             });
@@ -614,24 +639,30 @@ impl Workbench {
                     members.len()
                 )));
                 for target in members {
-                    installed = installed.child(div().text_xs().whitespace_normal().child(
-                        if target.id == esb_ota::RECEIVER_ID {
-                            self.frozen_receiver_label(
-                                &target.receiver,
-                                tr("common.device_role.receiver"),
-                            )
-                        } else {
-                            self.address_label(
-                                target.address.as_deref(),
-                                format!(
-                                    "{} #{} · {}",
-                                    tr("common.device_role.tracker"),
-                                    target.id,
-                                    target.address.as_deref().unwrap_or("?")
-                                ),
-                            )
-                        },
-                    ));
+                    let mut member_label = if target.id == esb_ota::RECEIVER_ID {
+                        self.frozen_receiver_label(
+                            &target.receiver,
+                            tr("common.device_role.receiver"),
+                        )
+                    } else {
+                        self.address_label(
+                            target.address.as_deref(),
+                            format!(
+                                "{} #{} · {}",
+                                tr("common.device_role.tracker"),
+                                target.id,
+                                target.address.as_deref().unwrap_or("?")
+                            ),
+                        )
+                    };
+                    if let Some(bl_ver) = target.info.bootloader_version.as_deref() {
+                        member_label.push_str(&format!(
+                            " · {}: {bl_ver}",
+                            tr("firmware.metadata.bootloader_version")
+                        ));
+                    }
+                    installed =
+                        installed.child(div().text_xs().whitespace_normal().child(member_label));
                 }
             }
             let mut chosen = div()

@@ -30,6 +30,9 @@ pub(super) fn validate_ota_image(
     if let Some(error) = &image.validation_error {
         return Err(error.clone());
     }
+    if image.bootloader_parsed.is_some() {
+        return Err(tr("firmware.error.image_method_mismatch"));
+    }
     if !firmware_page_matches(
         Mode::Esb,
         ImageCategory::Application,
@@ -138,6 +141,165 @@ pub(super) fn validate_ota_catalog_mcu(
         }
     }
     Ok(())
+}
+
+fn board_target_chip(board_target: &str) -> Option<firmware::Nrf52Chip> {
+    let lower = board_target.to_ascii_lowercase();
+    match (lower.contains("nrf52840"), lower.contains("nrf52833")) {
+        (true, false) => Some(firmware::Nrf52Chip::Nrf52840),
+        (false, true) => Some(firmware::Nrf52Chip::Nrf52833),
+        _ => None,
+    }
+}
+
+pub(super) fn validate_ota_image_for_category(
+    image: &Image,
+    target: &esb_ota::Target,
+    category: ImageCategory,
+    catalog: Option<&board_catalog::Catalog>,
+    policy: ConfirmationPolicy,
+) -> Result<esb_ota::EsbImagePurpose, String> {
+    match category {
+        ImageCategory::Application => {
+            validate_ota_image(image, target, policy)?;
+            validate_ota_catalog_mcu(image, target, catalog)?;
+            Ok(esb_ota::EsbImagePurpose::Application)
+        }
+        ImageCategory::Bootloader => {
+            if let Some(error) = &image.validation_error {
+                return Err(error.clone());
+            }
+            if target.id == esb_ota::RECEIVER_ID && target.info.bootloader == "nrf5_opendfu" {
+                return Err(tr("firmware.error.receiver_requires_opendfu"));
+            }
+            if target.info.protocol_version != 1 || target.info.board_target.trim().is_empty() {
+                return Err(tr("firmware.error.unsupported_method"));
+            }
+            if target.info.bootloader != "adafruit_uf2" {
+                return Err(tr("firmware.error.esb_bootloader_requires_uf2"));
+            }
+            let parsed = image.bootloader_parsed.as_ref().ok_or_else(|| {
+                image
+                    .bootloader_error
+                    .clone()
+                    .unwrap_or_else(|| tr("firmware.error.esb_bootloader_image_format"))
+            })?;
+            let bl = parsed
+                .bootloader
+                .as_ref()
+                .ok_or_else(|| tr("firmware.error.esb_bootloader_image_format"))?;
+            if !firmware_page_matches(
+                Mode::Esb,
+                ImageCategory::Bootloader,
+                &image.name,
+                &image.hints,
+                std::iter::once(target),
+                false,
+                policy,
+            ) {
+                return Err(tr("firmware.error.image_method_mismatch"));
+            }
+            if let Some(target_chip) = board_target_chip(&target.info.board_target)
+                && target_chip != bl.chip
+            {
+                return Err(format!(
+                    "Bootloader image chip {:?} does not match queried target {}",
+                    bl.chip, target.info.board_target
+                ));
+            }
+            let kind = if target.id == esb_ota::RECEIVER_ID {
+                board_catalog::EsbOtaKind::Receiver
+            } else {
+                board_catalog::EsbOtaKind::Tracker
+            };
+            let catalog =
+                catalog.ok_or_else(|| tr("firmware.error.esb_bootloader_identity_required"))?;
+            let spec = catalog.esb_bootloader_spec(kind, &target.info.board_target)?;
+            if bl.chip != spec.mcu {
+                return Err(format!(
+                    "Bootloader image chip {:?} does not match configured MCU {:?} for {}",
+                    bl.chip, spec.mcu, target.info.board_target
+                ));
+            }
+            if !spec
+                .allowed_board_ids
+                .iter()
+                .any(|allowed| allowed == &bl.board_id)
+            {
+                return Err(tr("firmware.error.esb_bootloader_board_mismatch"));
+            }
+            if policy == ConfirmationPolicy::Standard {
+                if !image.local && image.hints.is_empty() {
+                    return Err(tr("firmware.error.unknown_remote_target"));
+                }
+                if !image.hints.is_empty()
+                    && !image.hints.iter().any(|hint| {
+                        hint.bootloader
+                            && hint
+                                .board_target
+                                .eq_ignore_ascii_case(&spec.bootloader_board)
+                    })
+                {
+                    return Err(tr("firmware.error.esb_bootloader_board_mismatch"));
+                }
+            }
+            Ok(esb_ota::EsbImagePurpose::Bootloader(spec.mcu))
+        }
+    }
+}
+
+pub(super) fn ota_bootloader_compatibility(
+    image: &Image,
+    target: &esb_ota::Target,
+    catalog: Option<&board_catalog::Catalog>,
+) -> Compatibility {
+    let Some(bl) = image
+        .bootloader_parsed
+        .as_ref()
+        .and_then(|parsed| parsed.bootloader.as_ref())
+    else {
+        return Compatibility::Mismatch;
+    };
+    if target.info.bootloader != "adafruit_uf2" {
+        return Compatibility::Mismatch;
+    }
+    if board_target_chip(&target.info.board_target).is_some_and(|chip| chip != bl.chip) {
+        return Compatibility::Mismatch;
+    }
+    let kind = if target.id == esb_ota::RECEIVER_ID {
+        board_catalog::EsbOtaKind::Receiver
+    } else {
+        board_catalog::EsbOtaKind::Tracker
+    };
+    let Some(spec) = catalog.and_then(|catalog| {
+        catalog
+            .esb_bootloader_spec(kind, &target.info.board_target)
+            .ok()
+    }) else {
+        return Compatibility::Unknown;
+    };
+    if bl.chip != spec.mcu
+        || !spec
+            .allowed_board_ids
+            .iter()
+            .any(|allowed| allowed == &bl.board_id)
+    {
+        return Compatibility::Mismatch;
+    }
+    if image.unclassified_bootloader_source() || image.hints.is_empty() {
+        return Compatibility::Unknown;
+    }
+    if image.hints.iter().all(|hint| {
+        hint.bootloader
+            && hint.variant == "Bootloader"
+            && hint
+                .board_target
+                .eq_ignore_ascii_case(&spec.bootloader_board)
+    }) {
+        Compatibility::Matched
+    } else {
+        Compatibility::Mismatch
+    }
 }
 
 pub(super) fn ota_compatibility(image: &Image, target: &esb_ota::Target) -> Compatibility {
@@ -270,10 +432,14 @@ pub(super) fn action_compatibility(
             groups
                 .iter()
                 .flat_map(|group| {
-                    group
-                        .targets
-                        .iter()
-                        .map(|target| ota_compatibility(&group.image, target))
+                    group.targets.iter().map(|target| match group.purpose {
+                        esb_ota::EsbImagePurpose::Application => {
+                            ota_compatibility(&group.image, target)
+                        }
+                        esb_ota::EsbImagePurpose::Bootloader(_) => {
+                            ota_bootloader_compatibility(&group.image, target, catalog)
+                        }
+                    })
                 })
                 .max()
                 .unwrap_or(Compatibility::Unknown)
@@ -308,9 +474,14 @@ pub(super) fn plan_ota_groups(state: &FlashState) -> Result<Vec<OtaPlanGroup>, S
                 tr("firmware.error.assign_every_group")
             )
         })?;
-        validate_ota_image(image, target, state.confirmation_policy)?;
-        validate_ota_catalog_mcu(image, target, state.catalog.as_ref())?;
-        groups
+        let purpose = validate_ota_image_for_category(
+            image,
+            target,
+            state.esb_category,
+            state.catalog.as_ref(),
+            state.confirmation_policy,
+        )?;
+        let entry = groups
             .entry((
                 target.id == esb_ota::RECEIVER_ID,
                 target.receiver.key.clone(),
@@ -319,9 +490,12 @@ pub(super) fn plan_ota_groups(state: &FlashState) -> Result<Vec<OtaPlanGroup>, S
             .or_insert_with(|| OtaPlanGroup {
                 targets: Vec::new(),
                 image: image.clone(),
-            })
-            .targets
-            .push(target.clone());
+                purpose,
+            });
+        if entry.purpose != purpose {
+            return Err(tr("firmware.error.bootloader_mcu_mismatch"));
+        }
+        entry.targets.push(target.clone());
     }
     // All relay tracker groups finish before any receiver can reboot itself.
     Ok(groups.into_values().collect())
@@ -497,7 +671,12 @@ impl Workbench {
                         && self.flash.active_group.as_deref()
                             == Some(ota_assignment_key(target).as_str())
                 })
-                .map(|target| ota_compatibility(image, target))
+                .map(|target| match self.flash.esb_category {
+                    ImageCategory::Application => ota_compatibility(image, target),
+                    ImageCategory::Bootloader => {
+                        ota_bootloader_compatibility(image, target, self.flash.catalog.as_ref())
+                    }
+                })
                 .max()
                 .unwrap_or(Compatibility::Unknown),
             Mode::OpenDfu => {

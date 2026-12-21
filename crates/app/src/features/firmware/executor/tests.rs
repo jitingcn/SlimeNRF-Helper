@@ -177,6 +177,7 @@ fn target(receiver: &str, id: u8) -> Target {
             protocol_version: 1,
             board_target: "board".into(),
             flash_base: 0x1000,
+            bootloader_version: None,
         },
     }
 }
@@ -195,6 +196,7 @@ fn groups(devices: &[Target]) -> Vec<EsbGroup> {
                 bytes: Arc::from(b":0410000001020304E2\n:00000001FF\n".as_slice()),
                 approval: Some(CompatibilityApproval::Standard),
             },
+            purpose: crate::features::firmware::esb_ota::EsbImagePurpose::Application,
         })
         .collect()
 }

@@ -1,13 +1,15 @@
-use super::protocol::{self, ABORT, ACTIVATE, BEGIN, DATA, INFO, QUERY, STATUS, VERIFY};
+use super::protocol::{
+    self, ABORT, ACTIVATE, BEGIN, DATA, INFO, INFO_UF2_TAG, QUERY, STATUS, VERIFY,
+};
 use super::{
-    FirmwareInfo, FlashGroup, QueryResult, RECEIVER_ID, Session, Target, Transport,
-    flash_groups_with, flash_with, query_with, take_receiver_groups, validate_selection,
+    EsbImagePurpose, FirmwareInfo, FlashGroup, QueryResult, RECEIVER_ID, Session, Target,
+    Transport, flash_groups_with, flash_with, query_with, take_receiver_groups, validate_selection,
 };
 use crate::{
     domain::{ReceiverEndpoint, TrackerLink},
     update::{ActivationSubmission, ReceiverActivationReport, ReceiverAvailability, UpdateOutcome},
 };
-use slimenrf_firmware_image::image::FirmwareImage;
+use slimenrf_firmware_image::image::{self as firmware, FirmwareImage};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
@@ -46,6 +48,7 @@ fn info() -> FirmwareInfo {
         protocol_version: 1,
         board_target: "test/nrf52840".into(),
         flash_base: 0x1000,
+        bootloader_version: None,
     }
 }
 pub(super) fn target(id: u8) -> Target {
@@ -65,10 +68,11 @@ fn image(packets: usize) -> FirmwareImage {
         data,
         base_address: 0x1000,
         mcuboot: false,
+        bootloader: None,
     }
 }
 fn info_records(id: u8, firmware: &FirmwareInfo) -> Vec<[u8; 16]> {
-    let mut raw = [0u8; 66];
+    let mut raw = [0u8; 71];
     raw[0] = 0x22;
     raw[1] = id;
     raw[2..5].copy_from_slice(&[1, 2, 3]);
@@ -86,6 +90,17 @@ fn info_records(id: u8, firmware: &FirmwareInfo) -> Vec<[u8; 16]> {
     raw[15..15 + firmware.board_target.len()].copy_from_slice(firmware.board_target.as_bytes());
     raw[63..65].copy_from_slice(&((firmware.flash_base >> 12) as u16).to_be_bytes());
     raw[65] = protocol::crc8(&raw[..65]);
+    let mut raw_len = 66usize;
+    if let Some(version) = firmware.bootloader_version.as_deref() {
+        let mut parts = version.split('.').filter_map(|p| p.parse::<u8>().ok());
+        if let (Some(maj), Some(min), Some(pat)) = (parts.next(), parts.next(), parts.next()) {
+            raw[67] = INFO_UF2_TAG;
+            raw[68] = maj;
+            raw[69] = min;
+            raw[70] = pat;
+            raw_len = 71;
+        }
+    }
     (0..6)
         .map(|index| {
             let mut r = [0; 16];
@@ -93,8 +108,8 @@ fn info_records(id: u8, firmware: &FirmwareInfo) -> Vec<[u8; 16]> {
             r[1] = id;
             r[2] = index;
             let start = 2 + 13 * index as usize;
-            if start < 66 {
-                let n = 13.min(66 - start);
+            if start < raw_len {
+                let n = 13.min(raw_len - start);
                 r[3..3 + n].copy_from_slice(&raw[start..start + n]);
             }
             r
@@ -1382,9 +1397,14 @@ fn opendfu_receiver_still_relays_trackers_but_cannot_self_flash() {
     let mut receiver = target(RECEIVER_ID);
     receiver.info.bootloader = "nrf5_opendfu".into();
     assert!(
-        validate_selection(&[receiver], &image(2), &info().board_target)
-            .unwrap_err()
-            .contains("OpenDFU")
+        validate_selection(
+            &[receiver],
+            &image(2),
+            &info().board_target,
+            EsbImagePurpose::Application
+        )
+        .unwrap_err()
+        .contains("OpenDFU")
     );
 }
 
@@ -1503,13 +1523,30 @@ fn incompatible_mcuboot_board_and_receiver_mix_rejected_before_io() {
     let mut mcuboot = target(0);
     mcuboot.info.bootloader = "mcuboot".into();
     mcuboot.info.flash_base = 0;
-    assert!(validate_selection(&[mcuboot], &image, &info().board_target).is_err());
-    assert!(validate_selection(&[target(0)], &image, "other/nrf52840").is_err());
+    assert!(
+        validate_selection(
+            &[mcuboot],
+            &image,
+            &info().board_target,
+            EsbImagePurpose::Application
+        )
+        .is_err()
+    );
+    assert!(
+        validate_selection(
+            &[target(0)],
+            &image,
+            "other/nrf52840",
+            EsbImagePurpose::Application
+        )
+        .is_err()
+    );
     assert!(
         validate_selection(
             &[target(0), target(RECEIVER_ID)],
             &image,
-            &info().board_target
+            &info().board_target,
+            EsbImagePurpose::Application
         )
         .is_err()
     );
@@ -1584,7 +1621,13 @@ fn missing_target_stays_failed_and_never_starts_flash() {
 fn image_requiring_uninstalled_softdevice_is_rejected_before_io() {
     let mut image = image(2);
     image.base_address = 0x27000;
-    let error = validate_selection(&[target(0)], &image, &info().board_target).unwrap_err();
+    let error = validate_selection(
+        &[target(0)],
+        &image,
+        &info().board_target,
+        EsbImagePurpose::Application,
+    )
+    .unwrap_err();
     assert!(error.contains("SoftDevice"));
 }
 
@@ -3247,16 +3290,19 @@ fn all_image_groups_prefetch_before_first_begin_and_receiver_updates_last() {
             targets: &receiver,
             image: &receiver_image,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &first,
             image: &first_image,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &second,
             image: &second_image,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
     ];
     let outcomes = flash_groups_with(
@@ -3336,11 +3382,13 @@ fn later_image_preflight_cannot_hide_change_to_pending_prepared_identity() {
             targets: &first,
             image: &firmware,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &second,
             image: &other,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
     ];
     let outcomes = flash_groups_with(
@@ -3698,11 +3746,13 @@ fn duplicate_target_across_images_is_rejected_before_any_query_or_begin() {
             targets: &selected,
             image: &firmware,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &selected,
             image: &firmware,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
     ];
     assert!(
@@ -3740,26 +3790,31 @@ fn every_receiver_tracker_plan_finishes_before_any_receiver_self_update() {
             targets: &receiver_a,
             image: &firmware,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &first,
             image: &firmware,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &second_receiver,
             image: &firmware,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &other_image_targets,
             image: &other_image,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
         FlashGroup {
             targets: &receiver_b,
             image: &firmware,
             board: &board,
+            purpose: EsbImagePurpose::Application,
         },
     ];
     let mut remaining: Vec<_> = groups.iter().collect();
@@ -4576,4 +4631,205 @@ fn receiver_reopen_at_activation_deadline_does_not_start_another_query() {
             .count(),
         1
     );
+}
+
+fn bootloader_image_fixture(chip: firmware::Nrf52Chip, board_id: &str) -> FirmwareImage {
+    let data = vec![0xab; 0x9900];
+    FirmwareImage {
+        crc32: crc32fast::hash(&data),
+        data,
+        base_address: chip.bootloader_start(),
+        mcuboot: false,
+        bootloader: Some(firmware::BootloaderInfo {
+            chip,
+            board_id: board_id.into(),
+            version: Some("0.11.3-slimenrf".into()),
+            cf2_board_id: 0x1209_7693,
+        }),
+    }
+}
+
+#[test]
+fn query_parses_optional_bootloader_version_in_chunk_5_for_receiver_and_tracker() {
+    let cancel = AtomicBool::new(false);
+    let mut io = Emulator::new(&[0, 1]);
+    let mut with_ver = info();
+    with_ver.bootloader_version = Some("0.11.3".into());
+    io.firmware.insert(RECEIVER_ID, with_ver.clone());
+    io.firmware.insert(0, with_ver);
+    // Tracker 1 keeps legacy all-zero chunk 5 (bootloader_version: None).
+    let mut session = Session::new(io, &cancel);
+    let links = [
+        TrackerLink {
+            receiver_key: endpoint().key,
+            slot: 0,
+            address: Some("AABBCCDDEE00".into()),
+            online: true,
+        },
+        TrackerLink {
+            receiver_key: endpoint().key,
+            slot: 1,
+            address: Some("AABBCCDDEE01".into()),
+            online: true,
+        },
+    ];
+    let result = query_with(&mut session, &endpoint(), &links, true, &mut |_| {}).unwrap();
+    assert!(result.failures.is_empty(), "{:?}", result.failures);
+    assert_eq!(
+        result.receiver.unwrap().info.bootloader_version.as_deref(),
+        Some("0.11.3")
+    );
+    assert_eq!(
+        result
+            .trackers
+            .iter()
+            .find(|t| t.id == 0)
+            .unwrap()
+            .info
+            .bootloader_version
+            .as_deref(),
+        Some("0.11.3")
+    );
+    assert_eq!(
+        result
+            .trackers
+            .iter()
+            .find(|t| t.id == 1)
+            .unwrap()
+            .info
+            .bootloader_version,
+        None
+    );
+}
+
+#[test]
+fn bootloader_ota_transfers_with_bootloader_base_and_rejects_mismatched_purpose_or_bootloader() {
+    let cancel = AtomicBool::new(false);
+    let bl = bootloader_image_fixture(
+        firmware::Nrf52Chip::Nrf52840,
+        "nRF52840-SlimeNRFTracker-ProMicro",
+    );
+    let mut session = Session::new(Emulator::new(&[0]), &cancel);
+    let t = target(0);
+    // Reject flashing a bootloader image with Application purpose.
+    assert!(
+        flash_groups_with(
+            &mut session,
+            &[&FlashGroup {
+                targets: std::slice::from_ref(&t),
+                image: &bl,
+                board: &t.info.board_target,
+                purpose: EsbImagePurpose::Application,
+            }],
+            &mut |_| {},
+        )
+        .is_err()
+    );
+    // Reject flashing an application image with Bootloader purpose.
+    let app = image(3);
+    assert!(
+        flash_groups_with(
+            &mut session,
+            &[&FlashGroup {
+                targets: std::slice::from_ref(&t),
+                image: &app,
+                board: &t.info.board_target,
+                purpose: EsbImagePurpose::Bootloader(firmware::Nrf52Chip::Nrf52840),
+            }],
+            &mut |_| {},
+        )
+        .is_err()
+    );
+    // Reject bootloader OTA on non-adafruit_uf2 target.
+    let mut mcuboot_target = t.clone();
+    mcuboot_target.info.bootloader = "mcuboot".into();
+    assert!(
+        flash_groups_with(
+            &mut session,
+            &[&FlashGroup {
+                targets: std::slice::from_ref(&mcuboot_target),
+                image: &bl,
+                board: &mcuboot_target.info.board_target,
+                purpose: EsbImagePurpose::Bootloader(firmware::Nrf52Chip::Nrf52840),
+            }],
+            &mut |_| {},
+        )
+        .is_err()
+    );
+    // Valid tracker bootloader OTA succeeds with BEGIN flash_base = 0xF4000 >> 12 = 0x00F4.
+    let outcomes = flash_with(
+        &mut session,
+        std::slice::from_ref(&t),
+        &bl,
+        &t.info.board_target,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(matches!(outcomes[0].outcome, UpdateOutcome::Completed));
+    let begin_pkt = session
+        .io
+        .writes
+        .iter()
+        .find(|r| r[0] == BEGIN && r[1] == 0)
+        .unwrap();
+    assert_eq!(u16::from_be_bytes([begin_pkt[61], begin_pkt[62]]), 0x00f4);
+}
+
+#[test]
+fn preflight_tolerates_missing_optional_bootloader_version_trailer_and_rejects_mismatched_version()
+{
+    let cancel = AtomicBool::new(false);
+    // Discovery had bootloader_version Some("0.11.3"), preflight drops chunk 5 -> still succeeds!
+    let mut io = Emulator::new(&[0]);
+    io.omit_query_trailer = Some(0);
+    let mut t = target(0);
+    t.info.bootloader_version = Some("0.11.3".into());
+    let mut session = Session::new(io, &cancel);
+    let outcomes = flash_with(
+        &mut session,
+        std::slice::from_ref(&t),
+        &image(3),
+        &t.info.board_target,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(matches!(outcomes[0].outcome, UpdateOutcome::Completed));
+
+    // When both discovery and preflight report conflicting bootloader versions, preflight rejects.
+    let mut io_mismatch = Emulator::new(&[0]);
+    let mut ver_new = info();
+    ver_new.bootloader_version = Some("0.11.4".into());
+    io_mismatch.firmware.insert(0, ver_new);
+    let mut session_mismatch = Session::new(io_mismatch, &cancel);
+    let outcomes_mismatch = flash_with(
+        &mut session_mismatch,
+        std::slice::from_ref(&t),
+        &image(3),
+        &t.info.board_target,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(matches!(
+        outcomes_mismatch[0].outcome,
+        UpdateOutcome::Failed(_)
+    ));
+}
+
+#[test]
+fn receiver_query_ignores_stale_or_invalid_leading_chunk_five_trailer() {
+    let cancel = AtomicBool::new(false);
+    let mut io = Emulator::new(&[]);
+    let mut with_ver = info();
+    with_ver.bootloader_version = Some("0.11.3".into());
+    io.firmware.insert(RECEIVER_ID, with_ver);
+    // Inject a stale chunk 5 trailer BEFORE the receiver responds with chunks 0..5.
+    let mut stale_trailer = [0u8; 16];
+    stale_trailer[0] = INFO;
+    stale_trailer[1] = RECEIVER_ID;
+    stale_trailer[2] = 5;
+    stale_trailer[3..7].copy_from_slice(&[INFO_UF2_TAG, 0, 9, 0]);
+    io.incoming.push_back(stale_trailer);
+    let mut session = Session::new(io, &cancel);
+    let info = session.query_info(&endpoint(), RECEIVER_ID, None).unwrap();
+    assert_eq!(info.bootloader_version.as_deref(), Some("0.11.3"));
 }
