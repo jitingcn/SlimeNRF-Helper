@@ -598,3 +598,184 @@ fn uf2_preset_focus_and_activation_follow_volume_and_candidate_identity_after_re
         assert!(this.flash.selected_volumes.is_empty());
     });
 }
+
+#[gpui_kit::test]
+fn wired_uf2_deduplicates_presets_supports_select_all_and_toggles_other_boards(
+    cx: &mut TestAppContext,
+) {
+    use crate::features::firmware::{board_catalog::Catalog, uf2};
+
+    let _ui_session = crate::test_support::UiTestSession::new(cx);
+    let runtime = crate::app_runtime::AppRuntime::new().unwrap();
+    let executor = runtime.executor();
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("slimenrf-helper.yaml");
+    std::fs::write(
+        &config,
+        br#"{"schema_version":1,"firmware_root":".","board_targets":{
+            "board-a":{"name":"Board Alpha","bootloader_mcu":"nrf52840","targets":[{"name":"Alpha Tracker","esb_ota_kind":"tracker","firmware":"alpha.uf2"}]},
+            "board-b":{"name":"Board Beta","bootloader_mcu":"nrf52833","targets":[{"name":"Beta Tracker","esb_ota_kind":"tracker","firmware":"beta.uf2"}]}
+        }}"#,
+    )
+    .unwrap();
+    let mut volumes = Vec::new();
+    for suffix in ["one", "two"] {
+        let mount = directory.path().join(suffix);
+        std::fs::create_dir(&mount).unwrap();
+        std::fs::write(
+            mount.join("INFO_UF2.TXT"),
+            "UF2 Bootloader 0.11.3-slimenrf\r\nBoard-ID: board-a\r\n",
+        )
+        .unwrap();
+        volumes.push(uf2::inspect_volume(&mount, "INFO_UF2.TXT").unwrap());
+    }
+    let catalog = Catalog::load(&config).unwrap();
+    let (window, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1100.), px(760.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut this = crate::application::test_support::offline_workbench(
+                        window,
+                        cx,
+                        crate::sessions::SessionManager::new(),
+                        executor,
+                    );
+                    this.active_page = FeaturePage::Uf2;
+                    this.flash.catalog = Some(catalog);
+                    this.flash.catalog_loaded = true;
+                    this.flash.volumes = volumes;
+                    this
+                })
+            },
+        )
+        .unwrap()
+    });
+    let alpha_label = format!(
+        "alpha.uf2 · {} · Alpha Tracker",
+        crate::i18n::tr("firmware.source.configured")
+    );
+    let beta_label = format!(
+        "beta.uf2 · {} · Beta Tracker",
+        crate::i18n::tr("firmware.source.configured")
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let alpha_buttons: Vec<_> = window
+            .find_all_by_role(Role::Button)
+            .into_iter()
+            .filter(|button| button.label() == Some(alpha_label.as_str()))
+            .collect();
+        assert_eq!(
+            alpha_buttons.len(),
+            1,
+            "identical boards must not duplicate preset buttons"
+        );
+        assert!(window.try_find_by_label(&beta_label).is_none());
+
+        window.click("uf2-toggle-all-presets", cx);
+        assert!(window.find_by_label(&beta_label).visible());
+        window.click("uf2-toggle-all-presets", cx);
+        assert!(window.try_find_by_label(&beta_label).is_none());
+
+        window.click("uf2-select-all", cx);
+        assert_eq!(workbench.read(cx).flash.selected_volumes.len(), 2);
+        window.click("uf2-clear-selection", cx);
+        assert!(workbench.read(cx).flash.selected_volumes.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn opendfu_orders_bootloader_port_first_and_populates_remote_filter_targets(
+    cx: &mut TestAppContext,
+) {
+    use crate::domain::{InterfaceDescription, SerialEndpoint, SerialPortKind, UsbInterface};
+    use crate::features::firmware::board_catalog::{Catalog, EsbOtaKind};
+
+    let _ui_session = crate::test_support::UiTestSession::new(cx);
+    let runtime = crate::app_runtime::AppRuntime::new().unwrap();
+    let executor = runtime.executor();
+    let catalog = Catalog::load_embedded().unwrap();
+    let running = SerialEndpoint {
+        port_name: "COM3".into(),
+        label: "COM3 — Running Tracker".into(),
+        serial_number: Some("RUN-1".into()),
+        vid: Some(0x1209),
+        pid: Some(0x7690),
+        manufacturer: Some("SlimeNRF".into()),
+        product: Some("SlimeNRF Tracker".into()),
+        kind: SerialPortKind::Usb,
+        usb_interface: None,
+    };
+    let bootloader = SerialEndpoint {
+        port_name: "COM9".into(),
+        label: "COM9 — Open DFU Bootloader".into(),
+        serial_number: Some("DFU-1".into()),
+        vid: Some(0x1915),
+        pid: Some(0x521f),
+        manufacturer: Some("Nordic".into()),
+        product: Some("Open DFU Bootloader".into()),
+        kind: SerialPortKind::Usb,
+        usb_interface: Some(UsbInterface {
+            number: Some(0),
+            description: InterfaceDescription::Value("Open DFU Bootloader".into()),
+        }),
+    };
+    let (window, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1100.), px(760.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut this = crate::application::test_support::offline_workbench(
+                        window,
+                        cx,
+                        crate::sessions::SessionManager::new(),
+                        executor,
+                    );
+                    this.active_page = FeaturePage::Uf2;
+                    this.flash.mode = Mode::OpenDfu;
+                    this.flash.catalog = Some(catalog);
+                    this.flash.catalog_loaded = true;
+                    this.inventory.ports = vec![running, bootloader];
+                    this
+                })
+            },
+        )
+        .unwrap()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let dfu_bounds = window.find("dfu-port-COM9").bounds();
+        let run_bounds = window.find("dfu-port-COM3").bounds();
+        assert!(
+            dfu_bounds.top() < run_bounds.top(),
+            "ready Open DFU Bootloader ports should appear above ordinary serial ports"
+        );
+        window.click("dfu-port-COM9", cx);
+        assert_eq!(window.find("dfu-enter").disabled(), Some(true));
+        let targets = workbench.read(cx).flash_filter_targets();
+        assert!(
+            targets
+                .iter()
+                .any(|(board, kind)| board == "holyiot_21017/nrf52840"
+                    && *kind == Some(EsbOtaKind::Receiver)),
+            "OpenDFU should supply its configured receiver board for online filtering: {targets:?}"
+        );
+    })
+    .unwrap();
+}

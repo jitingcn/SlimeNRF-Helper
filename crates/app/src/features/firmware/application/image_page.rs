@@ -114,17 +114,66 @@ impl Workbench {
                 tr("firmware.error.configuration_unavailable")
             )));
         }
+        let mode = self.flash_mode();
+        let selected_name = self.flash.displayed_image(mode).map(|image| {
+            image
+                .name
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(&image.name)
+                .to_owned()
+        });
         let heading = div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(tr("firmware.step.choose_firmware"));
-        page = if self.flash_mode() == Mode::Uf2 {
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("firmware.step.choose_firmware")),
+            )
+            .when(matches!(mode, Mode::Uf2 | Mode::OpenDfu), |row| {
+                row.child(match selected_name {
+                    Some(name) => {
+                        let full = format!("{}: {name}", tr("firmware.image.selected"));
+                        let tooltip = full.clone();
+                        div()
+                            .id("firmware-selected-summary")
+                            .min_w_0()
+                            .max_w(px(280.))
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(cx.theme().primary.opacity(0.14))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().primary)
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tooltip.clone()).build(window, cx)
+                            })
+                            .child(full)
+                            .into_any_element()
+                    }
+                    None => flash_badge(
+                        tr("firmware.assignment.empty"),
+                        cx.theme().border.opacity(0.45),
+                        cx.theme().muted_foreground,
+                    )
+                    .into_any_element(),
+                })
+            });
+        page = if mode == Mode::Uf2 {
             page.child(
                 flash_panel(cx)
-                    .child(heading.text_base())
+                    .child(heading)
                     .child(self.flash_image_categories(cx)),
             )
         } else {
-            page.child(heading.text_sm())
+            page.child(flash_panel(cx).child(heading))
         };
         page = page.child(self.flash_source_picker(cx));
         if self.flash_mode() == Mode::Uf2 {
@@ -144,6 +193,45 @@ impl Workbench {
             page = page.child(self.flash_confirmation(action, cx));
         } else if uf2 {
             if let Some(image) = self.flash.displayed_image(Mode::Uf2) {
+                let mut header = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("firmware.confirmation.title")),
+                    );
+                if !self.flash.selected_volumes.is_empty() {
+                    let badge = match self.preview_compatibility(image) {
+                        Compatibility::Matched => flash_badge(
+                            tr("firmware.compatibility.badge_matched"),
+                            cx.theme().success.opacity(0.16),
+                            cx.theme().success,
+                        ),
+                        Compatibility::Unknown => flash_badge(
+                            tr("firmware.compatibility.badge_unknown"),
+                            cx.theme().warning.opacity(0.18),
+                            cx.theme().warning,
+                        ),
+                        Compatibility::Mismatch => flash_badge(
+                            tr("firmware.compatibility.badge_mismatch"),
+                            cx.theme().danger.opacity(0.16),
+                            cx.theme().danger,
+                        ),
+                    };
+                    header = header.child(badge);
+                }
+                page = page.child(
+                    flash_panel(cx)
+                        .child(header)
+                        .child(self.flash_image_details(image, cx))
+                        .child(self.flash_review_controls(cx)),
+                );
+            } else if !self.flash.selected_volumes.is_empty() {
                 page = page.child(
                     flash_panel(cx)
                         .child(
@@ -152,11 +240,14 @@ impl Workbench {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(tr("firmware.confirmation.title")),
                         )
-                        .child(self.flash_image_details(image, cx))
-                        .child(self.flash_review_controls(cx)),
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .whitespace_normal()
+                                .child(tr("firmware.uf2.choose_on_right")),
+                        ),
                 );
-            } else if !self.flash.selected_volumes.is_empty() {
-                page = page.child(div().text_sm().child(tr("firmware.uf2.choose_on_right")));
             }
         } else {
             page = page.child(self.flash_review_controls(cx));
@@ -278,9 +369,23 @@ impl Workbench {
                             .is_some_and(|preset| preset.targets.len() > 1)
                 })
             });
+            let bootloader_only_volume = self.flash.catalog.as_ref().is_some_and(|catalog| {
+                self.flash.volumes.iter().any(|volume| {
+                    (self.flash.selected_volumes.is_empty()
+                        || self.flash.selected_volumes.contains(&volume.identity))
+                        && catalog
+                            .preset_for_volume(&volume.label, volume.board_id.as_deref())
+                            .is_some_and(|preset| {
+                                preset.targets.is_empty()
+                                    && (preset.bootloader.is_some()
+                                        || preset.bootloader_board.is_some())
+                            })
+                })
+            });
             panel = panel.child(
                 div()
-                    .text_sm()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
                     .whitespace_normal()
                     .child(tr(if shared_board {
                         "firmware.category.shared_board_help"
@@ -288,6 +393,41 @@ impl Workbench {
                         "firmware.category.application_help"
                     })),
             );
+            if bootloader_only_volume {
+                panel = panel.child(
+                    div()
+                        .min_w_0()
+                        .w_full()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().warning.opacity(0.5))
+                        .bg(cx.theme().warning.opacity(0.08))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .whitespace_normal()
+                                .child(tr("firmware.category.bootloader_only_hint")),
+                        )
+                        .child(
+                            Button::new("uf2-switch-bootloader")
+                                .small()
+                                .label(tr("firmware.category.switch_bootloader"))
+                                .disabled(self.flash.busy())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.flash.select_category(ImageCategory::Bootloader);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
         }
         panel.into_any_element()
     }
@@ -368,28 +508,14 @@ impl Workbench {
                 );
             }
         }
-        if self.flash_mode() == Mode::Esb && self.flash.esb_category == ImageCategory::Bootloader {
-            if let Some(bl) = image
-                .bootloader_parsed
-                .as_ref()
-                .and_then(|parsed| parsed.bootloader.as_ref())
-            {
-                let chip = match bl.chip {
-                    firmware::Nrf52Chip::Nrf52833 => "nRF52833",
-                    firmware::Nrf52Chip::Nrf52840 => "nRF52840",
-                };
-                let label = match bl.version.as_deref() {
-                    Some(version) => format!(
-                        "{}: {} · {chip} · {version}",
-                        tr("firmware.metadata.board_id"),
-                        bl.board_id
-                    ),
-                    None => format!(
-                        "{}: {} · {chip}",
-                        tr("firmware.metadata.board_id"),
-                        bl.board_id
-                    ),
-                };
+        if matches!(
+            (
+                self.flash_mode(),
+                self.flash.category_for(self.flash_mode())
+            ),
+            (Mode::Esb | Mode::Uf2, ImageCategory::Bootloader)
+        ) {
+            if let Some(label) = bootloader_image_summary(image) {
                 details = details.child(
                     div()
                         .text_xs()
@@ -397,7 +523,9 @@ impl Workbench {
                         .whitespace_normal()
                         .child(label),
                 );
-            } else if let Some(error) = &image.bootloader_error {
+            } else if self.flash_mode() == Mode::Esb
+                && let Some(error) = &image.bootloader_error
+            {
                 details = details.child(
                     div()
                         .text_sm()
@@ -635,6 +763,8 @@ impl Workbench {
             Mode::Esb => panel = panel.child(self.flash_ota_preset(cx)),
             Mode::Uf2 => {
                 if let Some(catalog) = &self.flash.catalog {
+                    let mut shown_keys = BTreeSet::new();
+                    let mut matched_groups = Vec::new();
                     for volume in &self.flash.volumes {
                         if !self.flash.selected_volumes.is_empty()
                             && !self.flash.selected_volumes.contains(&volume.identity)
@@ -643,9 +773,117 @@ impl Workbench {
                         }
                         if let Some(preset) =
                             catalog.preset_for_volume(&volume.label, volume.board_id.as_deref())
+                            && shown_keys.insert(preset.key.as_str())
+                            && let Some(group) =
+                                self.flash_uf2_preset_group(preset, "uf2-preset", cx)
                         {
-                            panel = self.flash_uf2_presets(panel, volume, preset, cx);
+                            matched_groups.push(group);
                         }
+                    }
+                    let mut extra_presets = Vec::new();
+                    let mut seen_extra = shown_keys.clone();
+                    for preset in catalog.board_targets.values() {
+                        if !seen_extra.insert(preset.key.as_str()) {
+                            continue;
+                        }
+                        let has_candidate = preset.firmware_candidates().any(|(_, path, _)| {
+                            if path.is_intentionally_omitted() {
+                                return false;
+                            }
+                            let name = path.filename().unwrap_or_default();
+                            let hints = catalog.match_filename(name);
+                            self.candidate_allowed(name, &hints, false)
+                        });
+                        if has_candidate {
+                            extra_presets.push(preset);
+                        }
+                    }
+                    if !matched_groups.is_empty() {
+                        let mut matched_section = div()
+                            .w_full()
+                            .min_w_0()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border.opacity(0.6))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(tr("firmware.uf2.matched_presets")),
+                            );
+                        for group in matched_groups {
+                            matched_section = matched_section.child(group);
+                        }
+                        panel = panel.child(matched_section);
+                    } else {
+                        panel = panel.child(
+                            div()
+                                .min_w_0()
+                                .w_full()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(cx.theme().border.opacity(0.6))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .whitespace_normal()
+                                .child(tr(if self.flash.volumes.is_empty() {
+                                    "firmware.uf2.no_drive_presets_help"
+                                } else {
+                                    "firmware.uf2.no_matched_presets_help"
+                                })),
+                        );
+                    }
+                    if !extra_presets.is_empty() {
+                        let expanded = self.flash.show_all_bundled_presets;
+                        let toggle_label = if expanded {
+                            tr("firmware.uf2.hide_other_presets")
+                        } else {
+                            rust_i18n::t!(
+                                "firmware.uf2.show_other_presets",
+                                count = extra_presets.len()
+                            )
+                            .to_string()
+                        };
+                        let mut extra_section = div()
+                            .w_full()
+                            .min_w_0()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border.opacity(0.45))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Button::new("uf2-toggle-all-presets")
+                                    .small()
+                                    .ghost()
+                                    .icon(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .label(toggle_label)
+                                    .disabled(self.flash.busy())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.flash.show_all_bundled_presets =
+                                            !this.flash.show_all_bundled_presets;
+                                        cx.notify();
+                                    })),
+                            );
+                        if expanded {
+                            for preset in extra_presets {
+                                if let Some(group) =
+                                    self.flash_uf2_preset_group(preset, "uf2-catalog-preset", cx)
+                                {
+                                    extra_section = extra_section.child(group);
+                                }
+                            }
+                        }
+                        panel = panel.child(extra_section);
                     }
                 }
             }
@@ -653,10 +891,12 @@ impl Workbench {
                 if let Some(catalog) = &self.flash.catalog {
                     for (index, target) in catalog.opendfu_targets.iter().enumerate() {
                         panel = panel.children(
-                            self.flash_configured_button(
+                            self.flash_configured_choice(
                                 ("opendfu-preset", index).into(),
                                 format!("{} · {}", tr("firmware.source.configured"), target.name)
                                     .into(),
+                                target.name.clone().into(),
+                                Some(tr("common.device_role.receiver").into()),
                                 &target.firmware,
                                 cx,
                             ),
@@ -813,11 +1053,36 @@ impl Workbench {
         } else {
             "firmware.assignment.empty"
         };
-        let tooltip = format!(
+        let bl_versions = (!group.bootloader_versions.is_empty()).then(|| {
+            format!(
+                "{}: {}",
+                tr("firmware.metadata.bootloader_version"),
+                group.bootloader_versions.join(", ")
+            )
+        });
+        let mut tooltip = format!(
             "{}\n{}",
             group.board_target,
             group.image_name.clone().unwrap_or_else(|| tr(status))
         );
+        if let Some(bl_versions) = &bl_versions {
+            tooltip.push('\n');
+            tooltip.push_str(bl_versions);
+        }
+        let mut subtitle = if self.preferences.advanced_features {
+            format!(
+                "{} · {}: {}",
+                tr(status),
+                tr("firmware.metadata.bootloader"),
+                group.bootloader
+            )
+        } else {
+            tr(status)
+        };
+        if let Some(bl_versions) = &bl_versions {
+            subtitle.push_str(" · ");
+            subtitle.push_str(bl_versions);
+        }
         context_button(
             Button::new(SharedString::from(format!("ota-group-{key}")))
                 .small()
@@ -847,16 +1112,7 @@ impl Workbench {
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .whitespace_normal()
-                                .child(if self.preferences.advanced_features {
-                                    format!(
-                                        "{} · {}: {}",
-                                        tr(status),
-                                        tr("firmware.metadata.bootloader"),
-                                        group.bootloader
-                                    )
-                                } else {
-                                    tr(status)
-                                }),
+                                .child(subtitle),
                         ),
                 ),
             selected,
@@ -1021,13 +1277,41 @@ impl Workbench {
             let message = tr("firmware.filter.known_target_required");
             panel = panel.child(
                 div()
-                    .id("firmware-filter-unknown-target")
-                    .role(Role::Status)
-                    .aria_label(message.clone())
-                    .test_support()
-                    .text_xs()
-                    .whitespace_normal()
-                    .child(message),
+                    .min_w_0()
+                    .w_full()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .bg(cx.theme().background)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("firmware-filter-unknown-target")
+                            .role(Role::Status)
+                            .aria_label(message.clone())
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .whitespace_normal()
+                            .child(message),
+                    )
+                    .child(
+                        Button::new("firmware-show-all-files")
+                            .small()
+                            .label(tr("firmware.filter.show_all"))
+                            .disabled(self.flash.busy())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.flash.matched_only = false;
+                                cx.notify();
+                            })),
+                    ),
             );
         }
         panel = panel.child(

@@ -572,6 +572,17 @@ impl Workbench {
                 .or_default()
                 .push(target);
         }
+        let all_bootloader_versions_known = self.flash.esb_category == ImageCategory::Bootloader
+            && !groups.is_empty()
+            && groups.keys().all(|(_, assignment)| {
+                self.flash
+                    .assignments
+                    .get(assignment)
+                    .and_then(|image| image.bootloader_parsed.as_ref())
+                    .and_then(|parsed| parsed.bootloader.as_ref())
+                    .and_then(|bl| bl.version.as_deref())
+                    .is_some()
+            });
         let mut panel = div()
             .min_w_0()
             .flex_shrink_0()
@@ -583,7 +594,11 @@ impl Workbench {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .whitespace_normal()
-                    .child(tr("firmware.workflow.version_comparison_help")),
+                    .child(tr(if all_bootloader_versions_known {
+                        "firmware.workflow.bootloader_comparison_help"
+                    } else {
+                        "firmware.workflow.version_comparison_help"
+                    })),
             );
         for ((receiver, assignment), targets) in groups {
             let first = targets[0];
@@ -685,6 +700,17 @@ impl Workbench {
                     &format!("mapping-{receiver}-{assignment}"),
                     cx,
                 ));
+                if self.flash.esb_category == ImageCategory::Bootloader
+                    && let Some(summary) = bootloader_image_summary(image)
+                {
+                    chosen = chosen.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .whitespace_normal()
+                            .child(summary),
+                    );
+                }
                 if self.preferences.minimal_firmware_confirmation
                     && let Some(compatibility) = compatibility
                     && compatibility != Compatibility::Matched

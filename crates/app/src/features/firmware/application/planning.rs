@@ -812,7 +812,9 @@ impl Workbench {
     }
 
     pub(in crate::application) fn ota_assignment_groups(&self) -> Vec<OtaAssignmentView> {
-        let mut groups = std::collections::BTreeMap::<String, (&esb_ota::Target, usize)>::new();
+        let mut groups =
+            std::collections::BTreeMap::<String, (&esb_ota::Target, usize, BTreeSet<String>)>::new(
+            );
         for target in &self.flash.targets {
             if self
                 .flash
@@ -821,53 +823,60 @@ impl Workbench {
             {
                 let group = groups
                     .entry(ota_assignment_key(target))
-                    .or_insert((target, 0));
+                    .or_insert_with(|| (target, 0, BTreeSet::new()));
                 group.1 += 1;
+                if let Some(bl_ver) = target.info.bootloader_version.as_deref() {
+                    group.2.insert(bl_ver.to_owned());
+                }
             }
         }
         groups
             .into_iter()
-            .map(|(key, (target, count))| OtaAssignmentView {
-                label: format!(
-                    "{} · {}",
-                    self.flash
-                        .catalog
-                        .as_ref()
-                        .and_then(|catalog| {
-                            let kind = if target.id == esb_ota::RECEIVER_ID {
-                                board_catalog::EsbOtaKind::Receiver
-                            } else {
-                                board_catalog::EsbOtaKind::Tracker
-                            };
-                            catalog
-                                .presets()
-                                .find(|preset| {
-                                    preset.display_name != preset.key
-                                        && preset.targets.iter().any(|configured| {
-                                            configured.esb_ota_kind == Some(kind)
-                                                && configured.name.as_deref()
-                                                    == Some(target.info.board_target.as_str())
-                                        })
-                                })
-                                .map(|preset| preset.display_name.as_str())
-                        })
-                        .unwrap_or(&target.info.board_target),
-                    if target.id == esb_ota::RECEIVER_ID {
-                        rust_i18n::t!("firmware.selection.receiver_count", count = count)
-                            .to_string()
-                    } else {
-                        rust_i18n::t!("firmware.selection.tracker_count", count = count).to_string()
-                    }
-                ),
-                board_target: target.info.board_target.clone(),
-                bootloader: target.info.bootloader.clone(),
-                image_name: self
-                    .flash
-                    .assignments
-                    .get(&key)
-                    .map(|image| image.name.clone()),
-                key,
-            })
+            .map(
+                |(key, (target, count, bootloader_versions))| OtaAssignmentView {
+                    label: format!(
+                        "{} · {}",
+                        self.flash
+                            .catalog
+                            .as_ref()
+                            .and_then(|catalog| {
+                                let kind = if target.id == esb_ota::RECEIVER_ID {
+                                    board_catalog::EsbOtaKind::Receiver
+                                } else {
+                                    board_catalog::EsbOtaKind::Tracker
+                                };
+                                catalog
+                                    .presets()
+                                    .find(|preset| {
+                                        preset.display_name != preset.key
+                                            && preset.targets.iter().any(|configured| {
+                                                configured.esb_ota_kind == Some(kind)
+                                                    && configured.name.as_deref()
+                                                        == Some(target.info.board_target.as_str())
+                                            })
+                                    })
+                                    .map(|preset| preset.display_name.as_str())
+                            })
+                            .unwrap_or(&target.info.board_target),
+                        if target.id == esb_ota::RECEIVER_ID {
+                            rust_i18n::t!("firmware.selection.receiver_count", count = count)
+                                .to_string()
+                        } else {
+                            rust_i18n::t!("firmware.selection.tracker_count", count = count)
+                                .to_string()
+                        }
+                    ),
+                    board_target: target.info.board_target.clone(),
+                    bootloader: target.info.bootloader.clone(),
+                    bootloader_versions: bootloader_versions.into_iter().collect(),
+                    image_name: self
+                        .flash
+                        .assignments
+                        .get(&key)
+                        .map(|image| image.name.clone()),
+                    key,
+                },
+            )
             .collect()
     }
 }

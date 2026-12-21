@@ -120,6 +120,59 @@ fn ota_role_label_for_receiver(receiver: bool) -> String {
     })
 }
 
+fn chip_label(chip: firmware::Nrf52Chip) -> &'static str {
+    match chip {
+        firmware::Nrf52Chip::Nrf52833 => "nRF52833",
+        firmware::Nrf52Chip::Nrf52840 => "nRF52840",
+    }
+}
+
+fn bootloader_image_summary(image: &Image) -> Option<String> {
+    let bl = image
+        .bootloader_parsed
+        .as_ref()
+        .and_then(|parsed| parsed.bootloader.as_ref())?;
+    let chip = chip_label(bl.chip);
+    Some(match bl.version.as_deref() {
+        Some(version) => format!(
+            "{}: {} · {chip} · {version}",
+            tr("firmware.metadata.board_id"),
+            bl.board_id
+        ),
+        None => format!(
+            "{}: {} · {chip}",
+            tr("firmware.metadata.board_id"),
+            bl.board_id
+        ),
+    })
+}
+
+fn format_file_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    if bytes >= 1024 * 1024 {
+        format!("{:.2} MiB", bytes as f64 / MIB)
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn flash_badge(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded_sm()
+        .bg(bg)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
 #[derive(Clone)]
 pub(super) struct Image {
     name: String,
@@ -306,6 +359,7 @@ pub(super) struct OtaAssignmentView {
     pub(super) label: String,
     board_target: String,
     pub(super) bootloader: String,
+    pub(super) bootloader_versions: Vec<String>,
     pub(super) image_name: Option<String>,
 }
 
@@ -479,6 +533,7 @@ pub(super) struct FlashState {
     uf2_selection_generation: u64,
     application_channel: source::SourceChannel,
     matched_only: bool,
+    show_all_bundled_presets: bool,
     variant_filter: Option<String>,
     error: Option<String>,
     error_origin: Mode,
@@ -566,6 +621,7 @@ impl Default for FlashState {
             uf2_selection_generation: 0,
             application_channel: source::SourceChannel::Release,
             matched_only: true,
+            show_all_bundled_presets: false,
             variant_filter: None,
             error: None,
             error_origin: Mode::Uf2,
@@ -898,6 +954,7 @@ impl FlashState {
         if self.mode != mode {
             self.stop_uf2_batch();
             self.remote_download_generation += 1;
+            self.show_all_bundled_presets = false;
         }
         self.mode = mode;
         self.serial_dfu.warning = None;
@@ -1011,6 +1068,19 @@ impl Workbench {
         path: &Resource,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.flash_configured_choice(id, label.clone(), label, None, path, cx)
+    }
+
+    #[inline(never)]
+    fn flash_configured_choice(
+        &self,
+        id: ElementId,
+        accessibility_suffix: SharedString,
+        subtitle: SharedString,
+        role_badge: Option<SharedString>,
+        path: &Resource,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if path.is_intentionally_omitted() {
             return None;
         }
@@ -1025,19 +1095,61 @@ impl Workbench {
             return None;
         }
         let filename: SharedString = name.to_owned().into();
-        let accessible_label: SharedString = format!("{name} · {label}").into();
+        let accessible_label: SharedString = format!("{name} · {accessibility_suffix}").into();
         let selected = self
             .flash
-            .image
-            .as_ref()
+            .displayed_image(self.flash_mode())
             .and_then(|image| image.resource.as_deref())
             == Some(path);
+        let bundled = matches!(path, Resource::Bundled(_));
         let path = path.to_owned();
+        let mut top_row = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(filename),
+            );
+        let mut badges = div().flex().flex_shrink_0().items_center().gap_1();
+        if let Some(badge) = role_badge {
+            badges = badges.child(flash_badge(
+                badge,
+                cx.theme().muted_foreground.opacity(0.14),
+                cx.theme().foreground,
+            ));
+        }
+        badges = badges.child(flash_badge(
+            tr(if bundled {
+                "firmware.source.badge_bundled"
+            } else {
+                "firmware.source.badge_local"
+            }),
+            cx.theme().border.opacity(0.45),
+            cx.theme().muted_foreground,
+        ));
+        if selected {
+            badges = badges.child(flash_badge(
+                tr("firmware.selection.selected"),
+                cx.theme().primary.opacity(0.16),
+                cx.theme().primary,
+            ));
+        }
+        top_row = top_row.child(badges);
         Some(
             Button::new(id)
-                .when(self.flash_mode() == Mode::Uf2, |button| {
-                    context_button(button, selected, cx)
-                })
+                .when(
+                    matches!(self.flash_mode(), Mode::Uf2 | Mode::OpenDfu),
+                    |button| context_button(button, selected, cx),
+                )
                 .small()
                 .h_auto()
                 .py_2()
@@ -1056,14 +1168,7 @@ impl Workbench {
                         .gap_1()
                         .text_left()
                         .whitespace_normal()
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_sm()
-                                .child(filename),
-                        )
+                        .child(top_row)
                         .child(
                             div()
                                 .w_full()
@@ -1071,7 +1176,7 @@ impl Workbench {
                                 .whitespace_normal()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(label),
+                                .child(subtitle),
                         ),
                 )
                 .disabled(self.flash.busy())

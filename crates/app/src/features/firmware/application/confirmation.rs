@@ -577,33 +577,7 @@ impl Workbench {
             );
         }
         let bootloader_summary = matches!(group.purpose, esb_ota::EsbImagePurpose::Bootloader(_))
-            .then(|| {
-                group
-                    .image
-                    .bootloader_parsed
-                    .as_ref()
-                    .and_then(|parsed| parsed.bootloader.as_ref())
-                    .map(|bl| {
-                        let chip = match bl.chip {
-                            firmware::Nrf52Chip::Nrf52833 => "nRF52833",
-                            firmware::Nrf52Chip::Nrf52840 => "nRF52840",
-                        };
-                        match bl.version.as_deref() {
-                            Some(version) => format!(
-                                "{}: {} · {chip} · {version}",
-                                tr("firmware.metadata.board_id"),
-                                bl.board_id
-                            ),
-                            None => {
-                                format!(
-                                    "{}: {} · {chip}",
-                                    tr("firmware.metadata.board_id"),
-                                    bl.board_id
-                                )
-                            }
-                        }
-                    })
-            })
+            .then(|| bootloader_image_summary(&group.image))
             .flatten();
         div()
             .min_w_0()

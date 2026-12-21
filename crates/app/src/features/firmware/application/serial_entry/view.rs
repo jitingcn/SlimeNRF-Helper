@@ -45,6 +45,22 @@ impl Workbench {
         } else {
             title
         };
+        let role_badge = candidate
+            .session
+            .filter(|session| session.state == ConnectionState::Connected)
+            .and_then(|session| match session.identity.role {
+                DeviceRole::Receiver => Some(tr("common.device_role.receiver")),
+                DeviceRole::Tracker => Some(tr("common.device_role.tracker")),
+                DeviceRole::Unknown => None,
+            })
+            .or_else(|| match candidate.endpoint.map(|endpoint| endpoint.kind) {
+                Some(SerialPortKind::Usb) => Some(tr("firmware.serial_dfu.port_kind.usb")),
+                Some(SerialPortKind::Bluetooth) => {
+                    Some(tr("firmware.serial_dfu.port_kind.bluetooth"))
+                }
+                Some(SerialPortKind::Pci) => Some(tr("firmware.serial_dfu.port_kind.pci")),
+                Some(SerialPortKind::Unknown) | None => None,
+            });
         context_button(
             Button::new(SharedString::from(format!(
                 "serial-dfu-port-{port:?}-{:?}",
@@ -62,12 +78,20 @@ impl Workbench {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .w_full()
                     .min_w_0()
                     .text_left()
-                    .child(div().min_w_0().w_full().truncate().child(title)),
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .when_some(role_badge, |row, badge| {
+                        row.child(flash_badge(
+                            badge,
+                            cx.theme().border.opacity(0.45),
+                            cx.theme().muted_foreground,
+                        ))
+                    }),
             ),
             self.flash.serial_dfu.selected_port.as_deref() == Some(candidate.port),
             cx,
@@ -200,14 +224,10 @@ impl Workbench {
         let state = &self.flash.serial_dfu;
         let locked = state.busy();
         let blocked = self.flash_serial_dfu_blocked();
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .min_w_0()
+        let mut section = flash_panel(cx)
+            .bg(cx.theme().group_box)
+            .border_color(cx.theme().border.opacity(0.65))
             .w_full()
-            .px_3()
-            .flex_shrink_0()
             .child(
                 div()
                     .text_sm()

@@ -93,6 +93,7 @@ impl FlashState {
             return;
         }
         self.category = category;
+        self.show_all_bundled_presets = false;
         self.clear_review();
         self.image = None;
         self.images.clear();
@@ -311,6 +312,21 @@ impl Workbench {
         panel = panel.child(self.flash_remote_load_controls(cx));
         if current && !self.flash.versions.is_empty() {
             panel = panel.child(self.flash_remote_versions(cx));
+        } else {
+            panel = panel.child(
+                div()
+                    .min_w_0()
+                    .w_full()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .bg(cx.theme().background)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal()
+                    .child(tr("firmware.remote.idle_help")),
+            );
         }
         panel = panel.child(self.flash_firmware_filters(&targets, cx));
         if current
@@ -440,6 +456,15 @@ impl Workbench {
             .child(
                 Button::new("firmware-latest")
                     .small()
+                    .when(
+                        !self.flash.remote_current(self.flash_mode())
+                            || self.flash.versions.is_empty(),
+                        |button| {
+                            button
+                                .primary()
+                                .when(!cx.theme().is_dark(), |button| button.outline())
+                        },
+                    )
                     .icon(IconName::RefreshCw)
                     .label(tr("firmware.remote.latest_available"))
                     .disabled(busy)
@@ -584,7 +609,7 @@ impl Workbench {
         let mut versions = div()
             .id("firmware-version-list")
             .min_w_0()
-            .max_h(px(112.))
+            .max_h(px(140.))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -603,76 +628,100 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let busy = self.flash.busy();
-        Button::new(SharedString::from(format!(
-            "firmware-artifact-{:?}-{}-{}",
-            artifact.version.channel, artifact.version.id, artifact.id
-        )))
-        .small()
-        .h_auto()
-        .py_2()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .accessibility_label(format!(
-            "Load firmware {} · {} · {} · {} B",
-            artifact.version.name,
-            artifact.name,
-            firmware_variant_label(&artifact.variant),
-            artifact.size
-        ))
-        .tooltip(format!(
-            "{} · {} · {} B\n{}\n{}",
-            artifact.name,
-            firmware_variant_label(&artifact.variant),
-            artifact.size,
-            artifact.url,
-            if self.flash_mode() != Mode::Esb || self.preferences.advanced_features {
-                artifact.sha256.as_deref().unwrap_or("")
-            } else {
-                ""
-            }
-        ))
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_left()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .child(div().truncate().child(artifact.name.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "{} · {} B",
-                                    firmware_variant_label(&artifact.variant),
-                                    artifact.size
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if busy {
-                            cx.theme().muted_foreground
-                        } else {
-                            cx.theme().primary
-                        })
-                        .child(tr("firmware.remote.load_image")),
-                ),
+        let loaded = self
+            .flash
+            .displayed_image(self.flash_mode())
+            .is_some_and(|image| {
+                !image.local
+                    && (artifact
+                        .sha256
+                        .as_deref()
+                        .is_some_and(|sha| sha.eq_ignore_ascii_case(&image.digest))
+                        || (image.name.eq_ignore_ascii_case(&artifact.name)
+                            && image.provenance.contains(&artifact.version.name)))
+            });
+        context_button(
+            Button::new(SharedString::from(format!(
+                "firmware-artifact-{:?}-{}-{}",
+                artifact.version.channel, artifact.version.id, artifact.id
+            )))
+            .small()
+            .h_auto()
+            .py_2()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .accessibility_label(format!(
+                "Load firmware {} · {} · {} · {} B",
+                artifact.version.name,
+                artifact.name,
+                firmware_variant_label(&artifact.variant),
+                artifact.size
+            ))
+            .tooltip(format!(
+                "{} · {} · {} B\n{}\n{}",
+                artifact.name,
+                firmware_variant_label(&artifact.variant),
+                artifact.size,
+                artifact.url,
+                if self.flash_mode() != Mode::Esb || self.preferences.advanced_features {
+                    artifact.sha256.as_deref().unwrap_or("")
+                } else {
+                    ""
+                }
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_left()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(artifact.name.clone()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{} · {}",
+                                        firmware_variant_label(&artifact.variant),
+                                        format_file_size(artifact.size)
+                                    )),
+                            ),
+                    )
+                    .child(if loaded {
+                        flash_badge(
+                            tr("firmware.remote.loaded_image"),
+                            cx.theme().success.opacity(0.16),
+                            cx.theme().success,
+                        )
+                        .into_any_element()
+                    } else {
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if busy {
+                                cx.theme().muted_foreground
+                            } else {
+                                cx.theme().primary
+                            })
+                            .child(tr("firmware.remote.load_image"))
+                            .into_any_element()
+                    }),
+            )
+            .disabled(busy),
+            loaded,
+            cx,
         )
-        .disabled(busy)
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(artifact) = this
                 .flash
@@ -747,7 +796,7 @@ impl Workbench {
         let mut artifacts = div()
             .id("firmware-artifact-list")
             .min_w_0()
-            .max_h(px(156.))
+            .max_h(px(280.))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -781,11 +830,6 @@ impl Workbench {
                 artifacts = artifacts.child(self.flash_remote_artifact(index, artifact, cx));
             }
         }
-        artifacts = artifacts.child(
-            div()
-                .text_xs()
-                .child(format!("{count} / {}", directory.len())),
-        );
         if eligible_count == 0 {
             let message = tr("firmware.image.no_compatible");
             artifacts = artifacts.child(
@@ -833,11 +877,28 @@ impl Workbench {
             .flex_col()
             .gap_2()
             .child(
-                Input::new(&self.firmware_search)
-                    .id("firmware-artifact-search")
-                    .aria_label(tr("firmware.remote.search.placeholder"))
-                    .prefix(IconName::Search)
-                    .cleanable(true),
+                div()
+                    .min_w_0()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.firmware_search)
+                                .id("firmware-artifact-search")
+                                .aria_label(tr("firmware.remote.search.placeholder"))
+                                .prefix(IconName::Search)
+                                .cleanable(true),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{count} / {}", directory.len())),
+                    ),
             )
             .child(artifacts.overflow_y_scroll())
             .into_any_element()

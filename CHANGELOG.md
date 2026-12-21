@@ -15,6 +15,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Wireless `FW_INFO` queries parse and display the optional tagged UF2 bootloader version carried in chunk 5 (`0xB1`), while remaining compatible with legacy 66-byte devices.
 - Bootloader OTA validates nosd UF2 and Intel HEX images (vectors, UICR, CF2 chip layout, and single embedded `Board-ID`), resolves target board mappings, suppresses automatic defaults, and always requires explicit confirmation with the bootloader risk notice even when minimal confirmation is enabled.
 
+### Changed
+
+- Wireless device cards and firmware group rows now always display the reported UF2 bootloader version as soon as device information is queried, without requiring Advanced features or advancing to the version-mapping step; the mapping step also displays the target bootloader image summary alongside installed versions.
+- Wired UF2 and OpenDFU pages now surface recognized board names, MCU/recognition badges, and `INFO_UF2.TXT` bootloader versions on drive cards, prioritize ready `Open DFU Bootloader` serial ports with USB metadata, deduplicate and group matched presets with role/source badges and an expandable catalog browser, show selected firmware and compatibility status inline, and fix OpenDFU online firmware board filtering.
+
 ## [0.7.4] - 2026-12-14
 
 ### Changed

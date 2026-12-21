@@ -674,7 +674,17 @@ impl Workbench {
                     }
                 }
             }
-            _ => {}
+            Mode::OpenDfu => {
+                if let Some(catalog) = &self.flash.catalog {
+                    for target in &catalog.opendfu_targets {
+                        let board = board_catalog::canonical_board(&target.name);
+                        if !board.is_empty() {
+                            targets.push((board, Some(board_catalog::EsbOtaKind::Receiver)));
+                        }
+                    }
+                }
+            }
+            Mode::Ble => {}
         }
         targets
     }

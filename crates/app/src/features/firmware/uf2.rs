@@ -51,6 +51,8 @@ pub struct Uf2Volume {
     pub mount: PathBuf,
     pub label: String,
     pub board_id: Option<String>,
+    pub model: Option<String>,
+    pub bootloader_version: Option<String>,
     pub identity: String,
     #[cfg(not(target_os = "macos"))]
     info_filename: String,
@@ -66,6 +68,8 @@ pub struct Uf2Volume {
 
 struct Marker {
     board_id: Option<String>,
+    model: Option<String>,
+    bootloader_version: Option<String>,
     checksum: u32,
 }
 
@@ -73,13 +77,25 @@ impl Marker {
     fn from_info(file: File, name: impl std::fmt::Display) -> Result<Self, String> {
         let bytes = read_bounded(file, name, 64 * 1024)?;
         let info = std::str::from_utf8(&bytes).map_err(|_| "UF2 information file is not UTF-8")?;
+        let bootloader_version = info.lines().next().and_then(|line| {
+            let rest = line.trim().strip_prefix("UF2 Bootloader")?.trim();
+            let version = rest.split_whitespace().next()?;
+            (!version.is_empty()).then(|| version.to_owned())
+        });
         let board_id = info.lines().find_map(|line| {
             let (key, value) = line.split_once(':')?;
             (key.trim().eq_ignore_ascii_case("Board-ID") && !value.trim().is_empty())
                 .then(|| value.trim().to_owned())
         });
+        let model = info.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim().eq_ignore_ascii_case("Model") && !value.trim().is_empty())
+                .then(|| value.trim().to_owned())
+        });
         Ok(Self {
             board_id,
+            model,
+            bootloader_version,
             checksum: crc32fast::hash(&bytes),
         })
     }
@@ -91,6 +107,8 @@ impl Marker {
             .map_err(|e| format!("No readable {info_filename} or CURRENT.UF2 marker: {e}"))?;
         Ok(Self {
             board_id: None,
+            model: None,
+            bootloader_version: None,
             checksum: crc32fast::hash(&block),
         })
     }
@@ -167,6 +185,8 @@ fn inspect(
         mount,
         label,
         board_id: marker.board_id,
+        model: marker.model,
+        bootloader_version: marker.bootloader_version,
         identity,
         info_filename: info_filename.into(),
         #[cfg(target_os = "linux")]
@@ -789,6 +809,26 @@ mod tests {
         fs::write(dir.path().join("CURRENT.UF2"), malformed).unwrap();
         assert!(reboot(&volume, &cancel, &mut |_| {}).is_err());
         assert!(!dir.path().join("REBOOT.UF2").exists());
+    }
+
+    #[test]
+    fn inspect_volume_parses_bootloader_version_and_model_from_info_uf2() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("INFO_UF2.TXT"),
+            "UF2 Bootloader 0.11.3-slimenrf lib/nrfx (v2.0.0)\r\nModel: SlimeNRF ProMicro\r\nBoard-ID: nRF52840-SlimeNRFTracker-ProMicro\r\n",
+        )
+        .unwrap();
+        let volume = inspect_volume(dir.path(), "INFO_UF2.TXT").unwrap();
+        assert_eq!(
+            volume.board_id.as_deref(),
+            Some("nRF52840-SlimeNRFTracker-ProMicro")
+        );
+        assert_eq!(volume.model.as_deref(), Some("SlimeNRF ProMicro"));
+        assert_eq!(
+            volume.bootloader_version.as_deref(),
+            Some("0.11.3-slimenrf")
+        );
     }
 
     #[test]

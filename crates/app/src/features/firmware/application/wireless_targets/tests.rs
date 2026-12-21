@@ -229,3 +229,102 @@ fn ota_disabled_controls_and_retry_do_not_change_selection(cx: &mut TestAppConte
     })
     .expect("offline unselected targets reject activation and leave no authorization");
 }
+
+#[gpui_kit::test]
+fn wireless_devices_page_shows_bootloader_version_without_advanced_features(
+    cx: &mut TestAppContext,
+) {
+    use crate::features::firmware::esb_ota::{FirmwareInfo, RECEIVER_ID, Target};
+
+    let _ui_session = crate::test_support::UiTestSession::new(cx);
+    let runtime = crate::app_runtime::AppRuntime::new().expect("create isolated runtime");
+    let executor = runtime.executor();
+    let receiver = ReceiverEndpoint {
+        key: RECEIVER.into(),
+        path: b"synthetic-ota-bl-version".to_vec(),
+        label: "Synthetic receiver".into(),
+        serial_number: Some("SYNTH-RCV".into()),
+    };
+    let receiver_for_window = receiver.clone();
+    let (window, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1000.), px(900.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut this = crate::application::test_support::offline_workbench(
+                        window,
+                        cx,
+                        crate::sessions::test_support::display_manager(),
+                        executor,
+                    );
+                    this.preferences.advanced_features = false;
+                    this.active_page = crate::application::FeaturePage::Ota;
+                    this.flash.mode = Mode::Esb;
+                    this.inventory.receivers.push(receiver_for_window.clone());
+                    this.monitor = ReceiverMonitor::fixture(
+                        receiver_for_window.clone(),
+                        2,
+                        "112233445566",
+                        true,
+                    );
+                    this.flash.targets = vec![
+                        Target {
+                            receiver: receiver_for_window.clone(),
+                            id: RECEIVER_ID,
+                            address: None,
+                            info: FirmwareInfo {
+                                version: "0.7.0".into(),
+                                build_date: "2026-12-21".into(),
+                                firmware_size: 4096,
+                                bootloader: "adafruit_uf2".into(),
+                                protocol_version: 1,
+                                board_target: "promicro_uf2/nrf52840".into(),
+                                flash_base: 0x1000,
+                                bootloader_version: Some("0.11.3".into()),
+                            },
+                        },
+                        Target {
+                            receiver: receiver_for_window,
+                            id: 2,
+                            address: Some("112233445566".into()),
+                            info: FirmwareInfo {
+                                version: "0.7.0".into(),
+                                build_date: "2026-12-21".into(),
+                                firmware_size: 4096,
+                                bootloader: "adafruit_uf2".into(),
+                                protocol_version: 1,
+                                board_target: "promicro_uf2/nrf52840/spi".into(),
+                                flash_base: 0x1000,
+                                bootloader_version: Some("0.11.2".into()),
+                            },
+                        },
+                    ];
+                    this
+                })
+            },
+        )
+        .expect("open wireless targets page")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!workbench.read(cx).preferences.advanced_features);
+        let receiver_bl = window.find(format!(
+            "ota-metadata-{RECEIVER}-{RECEIVER_ID}-firmware.metadata.bootloader_version"
+        ));
+        assert!(receiver_bl.visible());
+        assert!(receiver_bl.label().unwrap().contains("0.11.3"));
+        let tracker_bl = window.find(format!(
+            "ota-metadata-{RECEIVER}-2-firmware.metadata.bootloader_version"
+        ));
+        assert!(tracker_bl.visible());
+        assert!(tracker_bl.label().unwrap().contains("0.11.2"));
+    })
+    .expect("receiver and tracker cards display bootloader version by default");
+}
