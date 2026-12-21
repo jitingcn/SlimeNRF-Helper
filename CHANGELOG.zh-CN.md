@@ -9,6 +9,8 @@
 
 ## [未发布]
 
+## [0.7.5] - 2026-12-21
+
 ### 新增
 
 - 无线 ESB/HID OTA 现支持为兼容的 nRF52 设备更新 Adafruit UF2 引导程序（在无线更新的固件选择步骤中提供独立的**主程序** / **引导程序**切换，与有线 UF2 页面互不影响）。
@@ -18,7 +20,11 @@
 ### 变更
 
 - 无线更新设备列表页和型号分组卡片现在查询到设备信息后即直接显示 UF2 引导程序版本，不再依赖高级功能或等到核对步骤才可见；核对步骤也同步展示目标引导程序镜像摘要。
-- 优化有线 UF2 与 Holyiot / OpenDFU 页面体验：刷写盘卡片直接显示已识别板型名称、MCU / 识别状态标签与 `INFO_UF2.TXT` 引导程序版本并提供多盘全选/清空；OpenDFU 串口列表优先置顶就绪的 `Open DFU Bootloader` 端口并展示 USB 信息；固件选择按板型去重分组并展示角色/来源/已选标签、支持展开浏览全部内置板型，在线固件新增一键显示全部文件与已加载状态标记，同时修复 OpenDFU 在线固件的板型筛选。
+- 优化有线 UF2 与 Holyiot / OpenDFU 页面体验：刷写盘卡片直接显示已识别板型名称、MCU / 识别状态标签与 `INFO_UF2.TXT` 引导程序版本并提供多盘全选/清空；OpenDFU 串口列表优先置顶就绪的 `Open DFU Bootloader` 端口并展示 USB 信息；固件选择按板型去重分组并展示角色/来源/已选标签、支持展开浏览其他板型内置固件，同步显示已选固件与兼容性状态，并优化在线固件浏览与已加载标记。
+
+### 修复
+
+- 修复 Holyiot / OpenDFU 模式下开启「仅显示匹配板型」时在线固件列表为空的问题，现可正确按已配置的 OpenDFU 目标筛选远程文件。
 
 ## [0.7.4] - 2026-12-14
 
@@ -280,7 +286,8 @@
 - 陀螺仪校准指引、支持 SVG 导出的温度校准分析，以及 RSSI 信道分析。
 - 英文与简体中文界面、深浅主题，以及支持完整固件和无固件构建模式的 Windows 与 Linux 打包。
 
-[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.4...HEAD
+[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.5...HEAD
+[0.7.5]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.1...v0.7.2

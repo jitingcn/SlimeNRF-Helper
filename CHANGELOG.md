@@ -9,6 +9,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-21
+
 ### Added
 
 - Wireless ESB/HID OTA now supports updating the Adafruit UF2 bootloader on compatible nRF52 devices (`Application firmware` / `Bootloader firmware` selector in the wireless firmware step, independent of the wired UF2 page).
@@ -18,7 +20,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 ### Changed
 
 - Wireless device cards and firmware group rows now always display the reported UF2 bootloader version as soon as device information is queried, without requiring Advanced features or advancing to the version-mapping step; the mapping step also displays the target bootloader image summary alongside installed versions.
-- Wired UF2 and OpenDFU pages now surface recognized board names, MCU/recognition badges, and `INFO_UF2.TXT` bootloader versions on drive cards, prioritize ready `Open DFU Bootloader` serial ports with USB metadata, deduplicate and group matched presets with role/source badges and an expandable catalog browser, show selected firmware and compatibility status inline, and fix OpenDFU online firmware board filtering.
+- Wired UF2 and OpenDFU pages now surface recognized board names, MCU/recognition badges, and `INFO_UF2.TXT` bootloader versions on drive cards (with select-all/clear for multiple drives), prioritize ready `Open DFU Bootloader` serial ports with USB metadata, deduplicate and group matched presets with role/source badges and an expandable catalog browser, show selected firmware and compatibility status inline, and improve online release browsing with one-click filter clearing and loaded-file indicators.
+
+### Fixed
+
+- Online firmware board filtering in Holyiot / OpenDFU mode now matches configured OpenDFU targets instead of hiding all remote files while "Only matching boards" is enabled.
 
 ## [0.7.4] - 2026-12-14
 
@@ -280,7 +286,8 @@ Initial standalone application version, documented from the repository's initial
 - Gyroscope calibration guides, temperature calibration analysis with SVG export, and RSSI channel analysis.
 - English and Simplified Chinese interfaces, light and dark themes, and Windows and Linux packaging with full-firmware and no-firmware build modes.
 
-[Unreleased]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.4...HEAD
+[Unreleased]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.5...HEAD
+[0.7.5]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.1...v0.7.2
