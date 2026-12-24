@@ -101,6 +101,71 @@ fn new_tracker_products_keep_uf2_and_ota_identities_separate() {
 }
 
 #[test]
+fn release_261223_nini_and_dawnrx2_mappings_stay_distinct() {
+    let catalog = Catalog::from_bytes(&embedded_config(), Path::new("base")).unwrap();
+    let fallback = Catalog::default();
+
+    for (filename, target) in [
+        ("NiNi_SlimeVR_Tracker.uf2", "nini_slimevr_uf2/nrf52833"),
+        (
+            "NiNi_SlimeVR_Tracker_LSM.uf2",
+            "nini_slimevr_uf2/nrf52833/lsm",
+        ),
+    ] {
+        for source in [&catalog, &fallback] {
+            let hints = source.match_filename(filename);
+            assert_eq!(hints.len(), 1, "{filename}");
+            assert_eq!(hints[0].board_target, target, "{filename}");
+            assert_eq!(hints[0].kind, Some(EsbOtaKind::Tracker), "{filename}");
+        }
+        let ota = catalog.ota_target(EsbOtaKind::Tracker, target).unwrap();
+        assert_eq!(
+            ota.firmware.as_ref().and_then(|res| res.filename()),
+            Some(filename),
+            "{filename}"
+        );
+        assert!(
+            catalog
+                .preset_for_volume("SLIMENRFTRK", Some(target))
+                .is_none()
+        );
+    }
+
+    let legacy_nini = catalog.match_filename("NiNi_SlimeVR_MAG_Tracker.uf2");
+    assert_eq!(legacy_nini.len(), 1);
+    assert_eq!(legacy_nini[0].board_target, "nini_slimevr_mag_uf2/nrf52833");
+    assert_eq!(legacy_nini[0].kind, Some(EsbOtaKind::Tracker));
+    assert!(
+        catalog
+            .ota_target(EsbOtaKind::Tracker, "nini_slimevr_mag_uf2/nrf52833")
+            .is_err()
+    );
+
+    let dawn_ota = catalog
+        .ota_target(EsbOtaKind::Receiver, "dawnrx_2_uf2/nrf52833")
+        .unwrap();
+    assert_eq!(
+        dawn_ota.firmware.as_ref().and_then(|res| res.filename()),
+        Some("SlimeNRF_Dawn_Tracker_Receiver_2.uf2")
+    );
+    for (filename, variant) in [
+        ("SlimeNRF_Dawn_Tracker_Receiver_2.uf2", "Standard"),
+        (
+            "SlimeNRF_Dawn_Tracker_Receiver_2_DataCollect_CDC.uf2",
+            "DataCollect CDC",
+        ),
+    ] {
+        for source in [&catalog, &fallback] {
+            let hints = source.match_filename(filename);
+            assert_eq!(hints.len(), 1, "{filename}");
+            assert_eq!(hints[0].board_target, "dawnrx_2_uf2/nrf52833", "{filename}");
+            assert_eq!(hints[0].kind, Some(EsbOtaKind::Receiver), "{filename}");
+            assert_eq!(hints[0].variant, variant, "{filename}");
+        }
+    }
+}
+
+#[test]
 fn bootloader_only_presets_match_without_application_targets() {
     let raw =
             br#"{"schema_version":1,"firmware_root":".","legacy_targets":{"NICENANO":{"bootloader":"update-nicenano.uf2","targets":[]}}}"#;

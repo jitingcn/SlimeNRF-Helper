@@ -9,15 +9,15 @@
 <a id="board-product-sources"></a>
 ## 板型与产品来源
 
-- Tracker 产品矩阵：[82f54a77](https://github.com/jitingcn/SlimeVR-Tracker-nRF/blob/82f54a774ed75f17c7babc8fd5a196eea2ece004/.github/workflows/workflow.yml)。
-- Receiver 产品矩阵：[908cf821](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/blob/908cf8219ab7ef2eea91bf25553e7898242093b7/.github/workflows/workflow.yml)。
-- 对照正式发布：[261120](https://github.com/jitingcn/SlimeVR-Tracker-nRF/releases/tag/261120)。接收器文件附在 Tracker 发布中，二者的源码提交不同。
-- 已发布的 UF2 Board-ID、卷标、bootloader prefix 和 MCU 布局：[7f0654b8](https://github.com/jitingcn/Adafruit_nRF52_Bootloader/tree/7f0654b898e92dd13f89c4fef108559a3d1c4b0e/src/boards) / [0.11.2-slimenrf](https://github.com/jitingcn/Adafruit_nRF52_Bootloader/releases/tag/0.11.2-slimenrf)。
+- Tracker 产品矩阵：[d952661a](https://github.com/jitingcn/SlimeVR-Tracker-nRF/blob/d952661af11410f488fcd38e7c4e3752cc8efb33/.github/workflows/workflow.yml)。
+- Receiver 产品矩阵：[3c4026e6](https://github.com/jitingcn/SlimeVR-Tracker-nRF-Receiver/blob/3c4026e6058f4ecb7b4aeb73692ec55fe6f2f36e/.github/workflows/workflow.yml)。
+- 对照正式发布：[261223](https://github.com/jitingcn/SlimeVR-Tracker-nRF/releases/tag/261223)。接收器文件附在 Tracker 发布中，二者的源码提交不同。
+- 已发布的 UF2 Board-ID、卷标、bootloader prefix 和 MCU 布局：[6212f3b3](https://github.com/jitingcn/Adafruit_nRF52_Bootloader/tree/6212f3b3f8c3d6af689aaa572790894976ed4b8e/src/boards) / [0.11.4-slimenrf](https://github.com/jitingcn/Adafruit_nRF52_Bootloader/releases/tag/0.11.4-slimenrf)。
 - nice!nano → SlimeNRF ProMicro 转换：[板级兼容性提交 b6c88ead](https://github.com/jitingcn/Adafruit_nRF52_Bootloader/commit/b6c88ead6aa5b436062b3f6453f91b69020069d6)，不是全局 alias 或所有 clone 的保证。
 
-映射以 [YAML](../slimenrf-helper.yaml) 为准。261120 提供 Miro、P00/P10、RECV33、FoxSnackLite V3 和 FoxDongleNEO 应用固件。FoxDongleNEO 和 RECV33 均有普通版与 DataCollect CDC 版；NekoNya 接收器只有普通版。DawnRX-2 在接收器 CI 矩阵中，但没有 261120 发布产物。SlimeNRF R3 只保留引导程序映射。六款 nRF54 构建只提供 HEX；nRF54L15 的四种接线与天线组合共用 target，不代表可以互刷。不从发布产物推断 MCUboot 或 DataCollect HID 默认项。
+映射以 [YAML](../slimenrf-helper.yaml) 为准。261223 提供 Miro、P00/P10、RECV33、FoxSnackLite V3、FoxDongleNEO、DawnRX-2 以及新版 NiNi SlimeVR（`nini_slimevr_uf2/nrf52833` 与 `nini_slimevr_uf2/nrf52833/LSM`）应用固件。FoxDongleNEO、RECV33 和 DawnRX-2 均有普通版与 DataCollect CDC 版；NekoNya 接收器只有普通版。旧版 `nini-mag-tracker`（`NiNi_SlimeVR_MAG_Tracker.uf2`）仅保留历史匹配别名、不设 261223 默认项；两款新版 NiNi 变体因引导程序仓库未定义官方 UF2 Board-ID，归入 `application_targets`。SlimeNRF R3 只保留引导程序映射。六款 nRF54 构建只提供 HEX；nRF54L15 的四种接线与天线组合共用 target，不代表可以互刷。不从发布产物推断 MCUboot 或 DataCollect HID 默认项。
 
-Bootloader 0.11.2-slimenrf 已发布 Kawazu、FoxSnack V3 和 FoxDongleNEO 的 `update-…_nosd.uf2`。此版本没有 Dawn Mini 更新镜像。Holyiot 仍走单独配置的 OpenDFU 路径。Aero Pro 和 Ultra 不复用 Aero Lite 的引导程序。Aero Ultra 的 OTA 目标为 `aero_ultra_uf2/nrf52840`，有线 UF2 的 Board-ID 为 `slimevr-tracker-aerotracker-ultra`；该 ID 和 `AERO-Ultra` 卷标来自[板卡作者的引导程序源码](https://github.com/Virus-Cui/Adafruit_nRF52_Bootloader/blob/4bf9e0ef337d7b46e69f4d37f6839639651ea83e/src/boards/slimenrf_tracker_aerotracker_ultra/board.h)。正式发布未提供此板的引导程序更新镜像。
+Bootloader 0.11.4-slimenrf 已为 24 个已映射板型发布 `update-…_nosd.uf2`（另含 `nice_nano`，因 `nRF52840-nicenano` 转换为 `slimenrf_promicro`，不纳入内置默认包），涵盖 Kawazu、FoxSnack V3 和 FoxDongleNEO。此版本没有 Dawn Mini 与 NiNi SlimeVR 更新镜像。Holyiot 仍走单独配置的 OpenDFU 路径。Aero Pro 和 Ultra 不复用 Aero Lite 的引导程序。Aero Ultra 的 OTA 目标为 `aero_ultra_uf2/nrf52840`，有线 UF2 的 Board-ID 为 `slimevr-tracker-aerotracker-ultra`；该 ID 和 `AERO-Ultra` 卷标来自[板卡作者的引导程序源码](https://github.com/Virus-Cui/Adafruit_nRF52_Bootloader/blob/4bf9e0ef337d7b46e69f4d37f6839639651ea83e/src/boards/slimenrf_tracker_aerotracker_ultra/board.h)。正式发布未提供此板的引导程序更新镜像。
 
 XIAO nRF52840 追踪器的新旧接线使用同一模块的 UF2 Board-ID，且均报告 `xiao_ble/nrf52840`。上游的[新接线 overlay](https://github.com/jitingcn/SlimeVR-Tracker-nRF/blob/82f54a774ed75f17c7babc8fd5a196eea2ece004/boards/xiao_ble_new.overlay) 改了传感器接线，但不改变报告的 target。请在有线 UF2 页面按实际接线选择固件；两种追踪器固件均不按共享 target 自动匹配 OTA。XIAO 接收器和 Sense 的映射不变。
 

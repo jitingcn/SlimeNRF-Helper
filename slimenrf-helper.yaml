@@ -68,9 +68,9 @@ board_targets:
     firmware: Kawazu_Tracker.uf2
     firmware_aliases: [Kawazu_Tracker.uf2]
     success: KAWAZU TRACKER SUCCESS
-  # Exact identities: Bootloader 0.11.2-slimenrf (7f0654b8), src/boards/<bootloader_board>/board.h,
+  # Exact identities: Bootloader 0.11.4-slimenrf (6212f3b3), src/boards/<bootloader_board>/board.h,
   # plus pre-existing IDs without a released updater (docs/PROTOCOLS.md#board-product-sources).
-  # Application products: Tracker 82f54a77 / Receiver 908cf821.
+  # Application products: Tracker 261223 (d952661a) / Receiver 3c4026e6.
   nRF52840-nicenano: *nicenano_conversion
   mochi: *mochi_preset
   nRF52840-SlimeNRFReceiver-eteeDongle:
@@ -231,7 +231,7 @@ board_targets:
   nini-mag-tracker:
     name: nini_slimevr_mag_uf2/nrf52833
     esb_ota_kind: tracker
-    firmware: NiNi_SlimeVR_MAG_Tracker.uf2
+    # Replaced by nini_slimevr_uf2 in 261223; keep historical release/local matching.
     firmware_aliases: [NiNi_SlimeVR_MAG_Tracker.uf2]
     success: NINI MAG TRACKER SUCCESS
   slimevr-styria-mini:
@@ -304,7 +304,7 @@ board_targets:
     firmware: Aero_Tracker_Pro.uf2
     firmware_aliases: [Aero_Tracker_Pro.uf2]
     success: AERO PRO TRACKER SUCCESS
-  # The board author's bootloader defines this exact ID; 0.11.2-slimenrf has no Ultra updater.
+  # The board author's bootloader defines this exact ID; 0.11.4-slimenrf has no Ultra updater.
   slimevr-tracker-aerotracker-ultra:
     name: aero_ultra_uf2/nrf52840
     esb_ota_kind: tracker
@@ -333,13 +333,23 @@ board_targets:
 
 # Product/role inventory only: no proven UF2 Board-ID or volume-label mapping.
 # These entries do not authorize a transport; runtime OTA identity/bootloader/base
-# checks still apply. Sources: Tracker 82f54a77 / Receiver 908cf821.
+# checks still apply. Sources: Tracker 261223 (d952661a) / Receiver 3c4026e6.
 application_targets:
   estmini_uf2/nrf52840:
     name: estmini_uf2/nrf52840
     esb_ota_kind: tracker
     firmware: Estmini_Tracker.uf2
     firmware_aliases: [Estmini_Tracker.uf2]
+  nini_slimevr_uf2/nrf52833:
+    name: nini_slimevr_uf2/nrf52833
+    esb_ota_kind: tracker
+    firmware: NiNi_SlimeVR_Tracker.uf2
+    firmware_aliases: [NiNi_SlimeVR_Tracker.uf2]
+  nini_slimevr_uf2/nrf52833/LSM:
+    name: nini_slimevr_uf2/nrf52833/LSM
+    esb_ota_kind: tracker
+    firmware: NiNi_SlimeVR_Tracker_LSM.uf2
+    firmware_aliases: [NiNi_SlimeVR_Tracker_LSM.uf2]
   paper_smol_v1_uf2/nrf52833:
     name: paper_smol_v1_uf2/nrf52833
     esb_ota_kind: tracker
@@ -353,7 +363,7 @@ application_targets:
   dawnrx_2_uf2/nrf52833:
     name: dawnrx_2_uf2/nrf52833
     esb_ota_kind: receiver
-    # The 261120 release has no DawnRX-2 asset; keep CI and local matching.
+    firmware: SlimeNRF_Dawn_Tracker_Receiver_2.uf2
     firmware_aliases: [SlimeNRF_Dawn_Tracker_Receiver_2.uf2, SlimeNRF_Dawn_Tracker_Receiver_2_DataCollect_CDC.uf2]
   foxdongle_uf2/nrf52840:
     name: foxdongle_uf2/nrf52840

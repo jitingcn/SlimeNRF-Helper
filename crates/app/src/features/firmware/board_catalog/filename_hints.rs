@@ -317,6 +317,11 @@ const TRACKER_PATTERNS: &[(&str, &[&str])] = &[
         &["kawazu_tracker", "tracker_kawazu_jitingcat"],
     ),
     (
+        "nini_slimevr_uf2/nrf52833/lsm",
+        &["nini_slimevr_tracker_lsm"],
+    ),
+    ("nini_slimevr_uf2/nrf52833", &["nini_slimevr_tracker"]),
+    (
         "nini_slimevr_mag_uf2/nrf52833",
         &["nini_slimevr_mag", "nini_slimevr_mag_tracker"],
     ),
@@ -365,6 +370,7 @@ const RECEIVER_PATTERNS: &[(&str, &[&str])] = &[
     ("xiao_ble/nrf52840", &["xiao_receiver"]),
     ("etee_dongle_uf2/nrf52840", &["etee_receiver"]),
     ("nrf52840dk/nrf52840", &["nrf52840dk_receiver"]),
+    ("dawnrx_2_uf2/nrf52833", &["dawn_tracker_receiver_2"]),
 ];
 fn upstream_hints(filename: &str, variant: &str) -> Vec<FirmwareHint> {
     if variant == "Bootloader" {
