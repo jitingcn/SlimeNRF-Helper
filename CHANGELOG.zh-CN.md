@@ -9,6 +9,8 @@
 
 ## [未发布]
 
+## [0.7.6] - 2026-12-24
+
 ### 变更
 
 - 更新固件 `261223` 与引导程序 `0.11.4-slimenrf` 对应的板型目录映射：在 `application_targets` 中新增 `nini_slimevr_uf2/nrf52833`（`NiNi_SlimeVR_Tracker.uf2`）与 `nini_slimevr_uf2/nrf52833/LSM`（`NiNi_SlimeVR_Tracker_LSM.uf2`），保留 `nini-mag-tracker`（`NiNi_SlimeVR_MAG_Tracker.uf2`）作为历史兼容别名且不再设 `261223` 默认项，并为 `dawnrx_2_uf2/nrf52833` 配置默认 `SlimeNRF_Dawn_Tracker_Receiver_2.uf2` 资产。
@@ -294,7 +296,8 @@
 - 陀螺仪校准指引、支持 SVG 导出的温度校准分析，以及 RSSI 信道分析。
 - 英文与简体中文界面、深浅主题，以及支持完整固件和无固件构建模式的 Windows 与 Linux 打包。
 
-[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.5...HEAD
+[未发布]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.6...HEAD
+[0.7.6]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...v0.7.3

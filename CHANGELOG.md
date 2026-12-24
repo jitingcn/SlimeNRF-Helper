@@ -9,6 +9,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-24
+
 ### Changed
 
 - Updated board catalog mappings for firmware release `261223` and bootloader release `0.11.4-slimenrf`: added `nini_slimevr_uf2/nrf52833` (`NiNi_SlimeVR_Tracker.uf2`) and `nini_slimevr_uf2/nrf52833/LSM` (`NiNi_SlimeVR_Tracker_LSM.uf2`) under `application_targets`, kept `nini-mag-tracker` (`NiNi_SlimeVR_MAG_Tracker.uf2`) as a historical alias without a `261223` default, and set the default `SlimeNRF_Dawn_Tracker_Receiver_2.uf2` asset on `dawnrx_2_uf2/nrf52833`.
@@ -294,7 +296,8 @@ Initial standalone application version, documented from the repository's initial
 - Gyroscope calibration guides, temperature calibration analysis with SVG export, and RSSI channel analysis.
 - English and Simplified Chinese interfaces, light and dark themes, and Windows and Linux packaging with full-firmware and no-firmware build modes.
 
-[Unreleased]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.6...HEAD
+[0.7.6]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/jitingcn/SlimeNRF-Helper/compare/v0.7.2...v0.7.3
