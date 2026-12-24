@@ -13,6 +13,10 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Updated board catalog mappings for firmware release `261223` and bootloader release `0.11.4-slimenrf`: added `nini_slimevr_uf2/nrf52833` (`NiNi_SlimeVR_Tracker.uf2`) and `nini_slimevr_uf2/nrf52833/LSM` (`NiNi_SlimeVR_Tracker_LSM.uf2`) under `application_targets`, kept `nini-mag-tracker` (`NiNi_SlimeVR_MAG_Tracker.uf2`) as a historical alias without a `261223` default, and set the default `SlimeNRF_Dawn_Tracker_Receiver_2.uf2` asset on `dawnrx_2_uf2/nrf52833`.
 
+### Fixed
+
+- Temperature calibration analysis now parses both the compact `tcal dump` output format in newer tracker firmware (`T-Cal dump (<n> pts):`, `Idx | Temp(C) | ...`, `Total: <n>`, and `No T-Cal points`) and the legacy verbose format, while ignoring unrelated pipe-delimited console lines before the dump header and optional leading UTF-8 BOMs.
+
 ## [0.7.5] - 2026-12-21
 
 ### Added

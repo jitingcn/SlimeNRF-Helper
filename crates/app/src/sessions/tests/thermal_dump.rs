@@ -20,7 +20,12 @@ Index | Temp (C) | Bias X   | Bias Y   | Bias Z   |\r\n\
  7 | -2.50 | 0.10000 | -0.20000 | 0.30000\r\n\
 --------------------------------------------------\r\n\
 End of dump. Total points printed: 1\r\n";
+const COMPACT_DUMP: &[u8] = b"T-Cal dump (1 pts):\r\n\
+Idx  | Temp(C)  | Bias X   | Bias Y   | Bias Z\r\n\
+7    | -2.50    | 0.10000  | -0.20000 | 0.30000 \r\n\
+Total: 1\r\n";
 const EMPTY: &[u8] = b"No temperature calibration points have been collected.\n";
+const COMPACT_EMPTY: &[u8] = b"No T-Cal points\r\n";
 
 fn request(manager: &SessionManager, port: &str) -> ThermalDumpRequest {
     manager
@@ -669,4 +674,67 @@ fn generic_error_after_dump_header_cannot_release_an_unfinished_response() {
         matches!(stream.read(&mut [0]), Err(error) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock))
     );
     assert!(manager.drain_thermal_dump_events().is_empty());
+}
+
+#[test]
+fn compact_live_dump_empty_and_count_mismatch_release_port_cleanly() {
+    let (mut manager, listener) = fixture();
+    manager.connect("port").unwrap();
+    let mut stream = peer(&listener);
+    connected(&mut manager, "port");
+
+    let mut receipt = manager.send_line("port", "tcal dump").unwrap();
+    read_command(&mut stream, b"tcal dump\n");
+    assert!(completed(&mut receipt).is_ok());
+    let accepted = request(&manager, "port");
+    // Preceding status output containing pipes and Zephyr logs cannot derail the dump.
+    stream
+        .write_all(
+            b"T-Cal: on | apply=auto | auto=off\r\n[00:02:21.413,787] <inf> esb_event: rate=22/s\r\n",
+        )
+        .unwrap();
+    for byte in COMPACT_DUMP {
+        stream.write_all(&[*byte]).unwrap();
+    }
+    let result = event(&mut manager);
+    assert_eq!(result.request, accepted);
+    let ThermalDumpOutcome::Complete(dump) = result.outcome else {
+        panic!("expected a complete compact dump");
+    };
+    assert_eq!(dump.points.len(), 1);
+    assert_eq!(dump.points[0].slot_index, 7);
+    assert_eq!(dump.points[0].temperature_c, -2.5);
+    assert_eq!(dump.points[0].bias_dps, [0.1, -0.2, 0.3]);
+    assert!(!manager.thermal_dump_needs_reconnect("port"));
+
+    let mut empty_receipt = manager.send_line("port", "tcal dump").unwrap();
+    read_command(&mut stream, b"tcal dump\n");
+    assert!(completed(&mut empty_receipt).is_ok());
+    stream.write_all(COMPACT_EMPTY).unwrap();
+    assert!(matches!(
+        event(&mut manager).outcome,
+        ThermalDumpOutcome::Complete(dump) if dump.points.is_empty()
+    ));
+    assert!(!manager.thermal_dump_needs_reconnect("port"));
+
+    let mut mismatch_receipt = manager.send_line("port", "tcal dump").unwrap();
+    read_command(&mut stream, b"tcal dump\n");
+    assert!(completed(&mut mismatch_receipt).is_ok());
+    stream
+        .write_all(b"T-Cal dump (1 pts):\nTotal: 1\n")
+        .unwrap();
+    assert!(matches!(
+        event(&mut manager).outcome,
+        ThermalDumpOutcome::Failed(
+            slimenrf_recording::thermal_dump::ThermalDumpError::CountMismatch {
+                declared: 1,
+                printed: 1,
+                parsed: 0,
+            }
+        )
+    ));
+    assert!(!manager.thermal_dump_needs_reconnect("port"));
+    let mut info = manager.send_line("port", "info").unwrap();
+    read_command(&mut stream, b"info\n");
+    assert!(completed(&mut info).is_ok());
 }

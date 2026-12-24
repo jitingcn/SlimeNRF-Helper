@@ -15,12 +15,21 @@ pub const MAX_POINTS: usize = 512;
 pub const MAX_LINE_BYTES: usize = 4_096;
 pub const MAX_DUMP_BYTES: usize = 256 * 1_024;
 
-const HEADER_PREFIX: &str = "Dumping ";
-const HEADER_SUFFIX: &str = " collected temperature calibration points:";
-const END_PREFIX: &str = "End of dump. Total points printed: ";
-const EMPTY: &str = "No temperature calibration points have been collected.";
+const LEGACY_HEADER_PREFIX: &str = "Dumping ";
+const LEGACY_HEADER_SUFFIX: &str = " collected temperature calibration points:";
+const LEGACY_END_MARKER: &str = "End of dump";
+const LEGACY_END_PREFIX: &str = "End of dump. Total points printed: ";
+const LEGACY_EMPTY: &str = "No temperature calibration points have been collected.";
+const LEGACY_COLUMN_HEADER: &str = "Index | Temp (C) | Bias X   | Bias Y   | Bias Z   |";
+
+const COMPACT_HEADER_MARKER: &str = "T-Cal dump";
+const COMPACT_HEADER_PREFIX: &str = "T-Cal dump (";
+const COMPACT_HEADER_SUFFIX: &str = " pts):";
+const COMPACT_END_MARKER: &str = "Total:";
+const COMPACT_END_PREFIX: &str = "Total: ";
+const COMPACT_EMPTY: &str = "No T-Cal points";
+
 const UNAVAILABLE: &str = "Command unavailable in this firmware";
-const COLUMN_HEADER: &str = "Index | Temp (C) | Bias X   | Bias Y   | Bias Z   |";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThermalDumpPoint {
@@ -42,10 +51,10 @@ impl ThermalDump {
     pub fn canonical_text(&self) -> String {
         use std::fmt::Write as _;
         if self.points.is_empty() {
-            return format!("{EMPTY}\n");
+            return format!("{LEGACY_EMPTY}\n");
         }
         let mut text = format!(
-            "Dumping {} collected temperature calibration points:\n--------------------------------------------------\n{COLUMN_HEADER}\n--------------------------------------------------\n",
+            "{LEGACY_HEADER_PREFIX}{}{LEGACY_HEADER_SUFFIX}\n--------------------------------------------------\n{LEGACY_COLUMN_HEADER}\n--------------------------------------------------\n",
             self.points.len()
         );
         for point in &self.points {
@@ -62,7 +71,7 @@ impl ThermalDump {
         }
         let _ = writeln!(
             text,
-            "--------------------------------------------------\n{END_PREFIX}{}",
+            "--------------------------------------------------\n{LEGACY_END_PREFIX}{}",
             self.points.len()
         );
         text
@@ -171,6 +180,18 @@ enum Escape {
     OscTerminator,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DumpFormat {
+    Legacy,
+    Compact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DumpHeader {
+    format: DumpFormat,
+    declared: usize,
+}
+
 /// Incremental, bounded console decoder. Feed the original worker bytes before
 /// any lossy display queue. Exactly one terminal outcome is emitted by `feed`;
 /// later bytes are ignored. Timeouts and cancellation belong to the caller.
@@ -181,7 +202,7 @@ pub struct ThermalDumpDecoder {
     line_number: usize,
     line: Vec<u8>,
     escape: Escape,
-    declared: Option<usize>,
+    header: Option<DumpHeader>,
     points: Vec<ThermalDumpPoint>,
     seen: [bool; MAX_POINTS],
     outcome: Option<Result<ThermalDump, ThermalDumpError>>,
@@ -197,7 +218,7 @@ impl Default for ThermalDumpDecoder {
             line_number: 0,
             line: Vec::new(),
             escape: Escape::Text,
-            declared: None,
+            header: None,
             points: Vec::new(),
             seen: [false; MAX_POINTS],
             outcome: None,
@@ -254,7 +275,7 @@ impl ThermalDumpDecoder {
         }
         match self.outcome {
             Some(outcome) => outcome,
-            None => Err(if self.declared.is_some() {
+            None => Err(if self.header.is_some() {
                 ThermalDumpError::IncompleteDump
             } else {
                 ThermalDumpError::MissingResponse
@@ -313,10 +334,11 @@ impl ThermalDumpDecoder {
     fn finish_line(&mut self) -> Result<(), ThermalDumpError> {
         self.line_number += 1;
         let bytes = std::mem::take(&mut self.line);
-        let line = std::str::from_utf8(&bytes)
-            .map_err(|_| ThermalDumpError::InvalidUtf8)?
-            .trim();
-        let result = self.parse_line(line);
+        let mut line = std::str::from_utf8(&bytes).map_err(|_| ThermalDumpError::InvalidUtf8)?;
+        if self.line_number == 1 {
+            line = line.strip_prefix('\u{feff}').unwrap_or(line);
+        }
+        let result = self.parse_line(line.trim());
         self.line = bytes;
         self.line.clear();
         result
@@ -324,39 +346,30 @@ impl ThermalDumpDecoder {
 
     fn parse_line(&mut self, line: &str) -> Result<(), ThermalDumpError> {
         if line == UNAVAILABLE {
-            if self.ignore_unsupported_before_header && self.declared.is_none() {
+            if self.ignore_unsupported_before_header && self.header.is_none() {
                 return Ok(());
             }
             return Err(ThermalDumpError::Unsupported);
         }
-        if line == EMPTY {
-            if self.declared.is_some() {
+        if line == LEGACY_EMPTY || line == COMPACT_EMPTY {
+            if self.header.is_some() {
                 return Err(ThermalDumpError::UnexpectedHeader);
             }
             self.outcome = Some(Ok(ThermalDump::default()));
             return Ok(());
         }
-        if line.starts_with(HEADER_PREFIX) && line.contains("temperature calibration") {
-            if self.declared.is_some() {
+        if let Some(parsed_header) = parse_header(line) {
+            if self.header.is_some() {
                 return Err(ThermalDumpError::UnexpectedHeader);
             }
-            let count = line
-                .strip_prefix(HEADER_PREFIX)
-                .and_then(|text| text.strip_suffix(HEADER_SUFFIX))
-                .and_then(|text| parse_count(text).ok())
-                .ok_or(ThermalDumpError::MalformedHeader)?;
-            if count > MAX_POINTS {
+            let header = parsed_header?;
+            if header.declared > MAX_POINTS {
                 return Err(ThermalDumpError::PointLimit);
             }
-            self.declared = Some(count);
+            self.header = Some(header);
             return Ok(());
         }
-        if line.starts_with("End of dump") {
-            let declared = self.declared.ok_or(ThermalDumpError::UnexpectedRow)?;
-            let printed = line
-                .strip_prefix(END_PREFIX)
-                .and_then(|text| parse_count(text).ok())
-                .ok_or(ThermalDumpError::MalformedTerminator)?;
+        if let Some((declared, printed)) = self.parse_terminator(line)? {
             if printed != declared || printed != self.points.len() {
                 return Err(ThermalDumpError::CountMismatch {
                     declared,
@@ -372,12 +385,14 @@ impl ThermalDumpDecoder {
         if line.is_empty() || line.bytes().all(|byte| byte == b'-') {
             return Ok(());
         }
-        if is_column_header(line) {
-            return if self.declared.is_some() {
-                Ok(())
-            } else {
-                Err(ThermalDumpError::UnexpectedRow)
-            };
+        if let Some(column_format) = column_header_format(line) {
+            let header = self.header.ok_or(ThermalDumpError::UnexpectedRow)?;
+            if header.format != column_format {
+                return Err(ThermalDumpError::MalformedRow {
+                    line: self.line_number,
+                });
+            }
+            return Ok(());
         }
         // Zephyr console log records may interleave with a console command,
         // including messages containing pipes. They cannot be firmware rows,
@@ -385,16 +400,48 @@ impl ThermalDumpDecoder {
         if line.starts_with('[') && line.contains("] ") {
             return Ok(());
         }
-        // Console echoes/logging without a row delimiter can be interleaved.
-        // Any pipe-delimited non-header line is a row candidate, never silently
-        // skipped. Likewise, a numeric-looking damaged row inside a dump fails.
-        if line.contains('|') || (self.declared.is_some() && looks_numeric(line)) {
-            if self.declared.is_none() {
-                return Err(ThermalDumpError::UnexpectedRow);
+        // Inside a dump, any pipe-delimited non-header line or numeric-looking
+        // line is a row candidate, never silently skipped. Before a header,
+        // unrelated console output (such as banners, help, info, or `tcal status`)
+        // can legitimately contain pipes, while slot-indexed rows still fail.
+        if self.header.is_some() {
+            if line.contains('|') || looks_numeric(line) {
+                return self.parse_row(line);
             }
-            return self.parse_row(line);
+        } else if looks_like_dump_row(line) {
+            return Err(ThermalDumpError::UnexpectedRow);
         }
         Ok(())
+    }
+
+    fn parse_terminator(&self, line: &str) -> Result<Option<(usize, usize)>, ThermalDumpError> {
+        if line.starts_with(LEGACY_END_MARKER) {
+            let header = self.header.ok_or(ThermalDumpError::UnexpectedRow)?;
+            if header.format != DumpFormat::Legacy {
+                return Err(ThermalDumpError::MalformedTerminator);
+            }
+            let printed = line
+                .strip_prefix(LEGACY_END_PREFIX)
+                .and_then(|text| parse_count(text).ok())
+                .ok_or(ThermalDumpError::MalformedTerminator)?;
+            return Ok(Some((header.declared, printed)));
+        }
+        if line.starts_with(COMPACT_END_MARKER) {
+            let Some(header) = self.header else {
+                return if parse_compact_terminator(line).is_some() {
+                    Err(ThermalDumpError::UnexpectedRow)
+                } else {
+                    Ok(None)
+                };
+            };
+            if header.format != DumpFormat::Compact {
+                return Err(ThermalDumpError::MalformedTerminator);
+            }
+            let printed =
+                parse_compact_terminator(line).ok_or(ThermalDumpError::MalformedTerminator)?;
+            return Ok(Some((header.declared, printed)));
+        }
+        Ok(None)
     }
 
     fn parse_row(&mut self, line: &str) -> Result<(), ThermalDumpError> {
@@ -449,6 +496,41 @@ impl ThermalDumpDecoder {
     }
 }
 
+fn parse_header(line: &str) -> Option<Result<DumpHeader, ThermalDumpError>> {
+    if line.starts_with(LEGACY_HEADER_PREFIX) && line.contains("temperature calibration") {
+        let count = line
+            .strip_prefix(LEGACY_HEADER_PREFIX)
+            .and_then(|text| text.strip_suffix(LEGACY_HEADER_SUFFIX))
+            .and_then(|text| parse_count(text).ok())
+            .ok_or(ThermalDumpError::MalformedHeader);
+        return Some(count.map(|declared| DumpHeader {
+            format: DumpFormat::Legacy,
+            declared,
+        }));
+    }
+    if line == COMPACT_HEADER_MARKER
+        || line
+            .strip_prefix(COMPACT_HEADER_MARKER)
+            .is_some_and(|rest| rest.starts_with([' ', '(', ':']))
+    {
+        let count = line
+            .strip_prefix(COMPACT_HEADER_PREFIX)
+            .and_then(|text| text.strip_suffix(COMPACT_HEADER_SUFFIX))
+            .and_then(|text| parse_count(text).ok())
+            .ok_or(ThermalDumpError::MalformedHeader);
+        return Some(count.map(|declared| DumpHeader {
+            format: DumpFormat::Compact,
+            declared,
+        }));
+    }
+    None
+}
+
+fn parse_compact_terminator(line: &str) -> Option<usize> {
+    line.strip_prefix(COMPACT_END_PREFIX)
+        .and_then(|text| parse_count(text).ok())
+}
+
 fn parse_count(text: &str) -> Result<usize, ()> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(());
@@ -462,15 +544,32 @@ fn looks_numeric(line: &str) -> bool {
         .is_some_and(|byte| byte.is_ascii_digit() || matches!(byte, b'+' | b'-'))
 }
 
-fn is_column_header(line: &str) -> bool {
+fn looks_like_dump_row(line: &str) -> bool {
+    let Some((first, _)) = line.split_once('|') else {
+        return false;
+    };
+    let first = first.trim();
+    let digits = first.strip_prefix(['+', '-']).unwrap_or(first);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn column_header_format(line: &str) -> Option<DumpFormat> {
     let mut fields = line.split('|').map(str::trim);
-    fields.next() == Some("Index")
-        && fields.next() == Some("Temp (C)")
-        && fields.next() == Some("Bias X")
+    let format = match (fields.next(), fields.next()) {
+        (Some("Index"), Some("Temp (C)")) => DumpFormat::Legacy,
+        (Some("Idx"), Some("Temp(C)")) => DumpFormat::Compact,
+        _ => return None,
+    };
+    if fields.next() == Some("Bias X")
         && fields.next() == Some("Bias Y")
         && fields.next() == Some("Bias Z")
         && fields.next().is_none_or(str::is_empty)
         && fields.next().is_none()
+    {
+        Some(format)
+    } else {
+        None
+    }
 }
 
 pub fn parse_text(text: &str) -> Result<ThermalDump, ThermalDumpError> {

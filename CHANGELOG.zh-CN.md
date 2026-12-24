@@ -13,6 +13,10 @@
 
 - 更新固件 `261223` 与引导程序 `0.11.4-slimenrf` 对应的板型目录映射：在 `application_targets` 中新增 `nini_slimevr_uf2/nrf52833`（`NiNi_SlimeVR_Tracker.uf2`）与 `nini_slimevr_uf2/nrf52833/LSM`（`NiNi_SlimeVR_Tracker_LSM.uf2`），保留 `nini-mag-tracker`（`NiNi_SlimeVR_MAG_Tracker.uf2`）作为历史兼容别名且不再设 `261223` 默认项，并为 `dawnrx_2_uf2/nrf52833` 配置默认 `SlimeNRF_Dawn_Tracker_Receiver_2.uf2` 资产。
 
+### 修复
+
+- 温度校准分析现同时兼容新版追踪器固件的精简 `tcal dump` 输出格式（`T-Cal dump (<n> pts):`、`Idx | Temp(C) | ...`、`Total: <n>` 与 `No T-Cal points`）及旧版完整格式，并容忍 dump 头部前含 `|` 的无关控制台输出以及文件开头的 UTF-8 BOM。
+
 ## [0.7.5] - 2026-12-21
 
 ### 新增

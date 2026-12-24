@@ -164,5 +164,29 @@ mod tests {
         )
         .unwrap();
         assert!(load_dump(&path).is_err());
+        std::fs::write(
+            &path,
+            "T-Cal dump (1 pts):\nIdx  | Temp(C)  | Bias X   | Bias Y   | Bias Z\n0    | 1.00     | 2.00000  | 3.00000  | 4.00000 \n",
+        )
+        .unwrap();
+        assert!(load_dump(&path).is_err());
+    }
+
+    #[test]
+    fn offline_import_supports_compact_and_legacy_formats_identically() {
+        let legacy = "Dumping 2 collected temperature calibration points:\n2 | -4.00 | 0.01000 | 0.02000 | 0.03000\n8 | 12.00 | 0.02000 | 0.03000 | 0.04000\nEnd of dump. Total points printed: 2\n";
+        let compact = "T-Cal dump (2 pts):\nIdx  | Temp(C)  | Bias X   | Bias Y   | Bias Z\n2    | -4.00    | 0.01000  | 0.02000  | 0.03000 \n8    | 12.00    | 0.02000  | 0.03000  | 0.04000 \nTotal: 2\n";
+        let directory = tempfile::tempdir().unwrap();
+        let legacy_path = directory.path().join("legacy.txt");
+        let compact_path = directory.path().join("compact.txt");
+        std::fs::write(&legacy_path, legacy).unwrap();
+        std::fs::write(&compact_path, compact).unwrap();
+        let legacy_dump = load_dump(&legacy_path).unwrap();
+        let compact_dump = load_dump(&compact_path).unwrap();
+        assert_eq!(compact_dump, legacy_dump);
+        assert_eq!(
+            thermal_dump::analyze(&compact_dump),
+            thermal_dump::analyze(&legacy_dump)
+        );
     }
 }

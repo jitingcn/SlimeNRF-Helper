@@ -1,6 +1,7 @@
 use super::*;
 
 const TWO: &str = "Dumping 2 collected temperature calibration points:\n--------------------------------------------------\nIndex | Temp (C) | Bias X   | Bias Y   | Bias Z   |\n--------------------------------------------------\n 3 | -12.50 | -0.00123 | 0.00234 | -0.00345\n 69 | 0.25 | 0.00456 | -0.00567 | 0.00678\n--------------------------------------------------\nEnd of dump. Total points printed: 2\n";
+const TWO_COMPACT: &str = "T-Cal dump (2 pts):\nIdx  | Temp(C)  | Bias X   | Bias Y   | Bias Z\n3    | -12.50   | -0.00123 | 0.00234  | -0.00345 \n69   | 0.25     | 0.00456  | -0.00567 | 0.00678 \nTotal: 2\n";
 
 fn document(points: &[(f64, f64)]) -> ThermalDump {
     ThermalDump {
@@ -74,9 +75,15 @@ fn empty_response_completes_without_dump_marker() {
     );
     let dump = decoder.feed(b"collected.\r\n").unwrap().unwrap();
     assert!(dump.points.is_empty());
-    assert_eq!(parse_text(EMPTY).unwrap(), dump);
+    assert_eq!(parse_text(LEGACY_EMPTY).unwrap(), dump);
     assert_eq!(parse_text(&dump.canonical_text()).unwrap(), dump);
     assert_eq!(parse_text("Dumping 0 collected temperature calibration points:\nEnd of dump. Total points printed: 0").unwrap(), dump);
+    let mut decoder = ThermalDumpDecoder::new();
+    assert!(decoder.feed(b"No T-Cal ").is_none());
+    let compact_empty = decoder.feed(b"points\r\n").unwrap().unwrap();
+    assert!(compact_empty.points.is_empty());
+    assert_eq!(parse_text(COMPACT_EMPTY).unwrap(), dump);
+    assert_eq!(parse_text("T-Cal dump (0 pts):\nTotal: 0").unwrap(), dump);
 }
 
 #[test]
@@ -504,5 +511,249 @@ fn seven_equal_temperatures_have_constant_global_and_boundary_fits() {
                 expected_ssr,
             );
         }
+    }
+}
+
+#[test]
+fn compact_format_matches_legacy_across_chunk_boundaries_and_utf8_bom() {
+    let expected = parse_text(TWO).unwrap();
+    let parsed = parse_text(TWO_COMPACT).unwrap();
+    assert_eq!(parsed, expected);
+    assert_eq!(analyze(&parsed), analyze(&expected));
+    assert_eq!(parse_text(&parsed.canonical_text()).unwrap(), expected);
+
+    let bom_wrapped = format!("\u{feff}{TWO_COMPACT}");
+    assert_eq!(parse_text(&bom_wrapped).unwrap(), expected);
+
+    let colored = format!(
+        "[00:02:21.413,787] <inf> esb_event: rate=22/s\r\ntcal dump\r\n\x1b[32m{}\x1b[0m",
+        TWO_COMPACT.replace('\n', "\r\n")
+    );
+    for split in 0..=colored.len() {
+        let mut decoder = ThermalDumpDecoder::new();
+        let result = decoder
+            .feed(&colored.as_bytes()[..split])
+            .or_else(|| decoder.feed(&colored.as_bytes()[split..]))
+            .unwrap_or_else(|| decoder.finish());
+        assert_eq!(result.unwrap(), expected, "split {split}");
+    }
+    let mut decoder = ThermalDumpDecoder::new();
+    let mut result = None;
+    for byte in colored.bytes() {
+        if let Some(outcome) = decoder.feed(&[byte]) {
+            assert!(result.replace(outcome).is_none());
+        }
+    }
+    assert_eq!(result.unwrap().unwrap(), expected);
+    assert_eq!(parse_text(TWO_COMPACT.trim_end()).unwrap(), expected);
+}
+
+#[test]
+fn compact_format_enforces_headers_terminators_counts_and_format_pairing() {
+    let missing = TWO_COMPACT.split("Total:").next().unwrap();
+    assert_eq!(parse_text(missing), Err(ThermalDumpError::IncompleteDump));
+    assert_eq!(
+        parse_text("Total: 0\n"),
+        Err(ThermalDumpError::UnexpectedRow)
+    );
+    assert_eq!(
+        parse_text("Idx  | Temp(C)  | Bias X   | Bias Y   | Bias Z\n"),
+        Err(ThermalDumpError::UnexpectedRow)
+    );
+    assert_eq!(
+        parse_text(&TWO_COMPACT.replace("Total: 2", "Total: 1")),
+        Err(ThermalDumpError::CountMismatch {
+            declared: 2,
+            printed: 1,
+            parsed: 2,
+        })
+    );
+    assert_eq!(
+        parse_text(&TWO_COMPACT.replace("(2 pts)", "(3 pts)")),
+        Err(ThermalDumpError::CountMismatch {
+            declared: 3,
+            printed: 2,
+            parsed: 2,
+        })
+    );
+    for bad_header in [
+        "T-Cal dump (two pts):\n",
+        "T-Cal dump (2):\n",
+        "T-Cal dump:\n",
+        "T-Cal dump\n",
+    ] {
+        assert_eq!(
+            parse_text(bad_header),
+            Err(ThermalDumpError::MalformedHeader),
+            "header {bad_header:?}"
+        );
+    }
+    assert_eq!(
+        parse_text(&format!("T-Cal dump ({} pts):\n", MAX_POINTS + 1)),
+        Err(ThermalDumpError::PointLimit)
+    );
+    for bad_terminator in ["Total: two", "Total:", "Total: 2 pts"] {
+        assert_eq!(
+            parse_text(&TWO_COMPACT.replace("Total: 2", bad_terminator)),
+            Err(ThermalDumpError::MalformedTerminator),
+            "terminator {bad_terminator:?}"
+        );
+    }
+    assert_eq!(
+        parse_text(&format!("T-Cal dump (1 pts):\n{TWO_COMPACT}")),
+        Err(ThermalDumpError::UnexpectedHeader)
+    );
+    assert_eq!(
+        parse_text(&format!("T-Cal dump (1 pts):\n{TWO}")),
+        Err(ThermalDumpError::UnexpectedHeader)
+    );
+    assert_eq!(
+        parse_text(&format!(
+            "Dumping 1 collected temperature calibration points:\n{TWO_COMPACT}"
+        )),
+        Err(ThermalDumpError::UnexpectedHeader)
+    );
+    assert_eq!(
+        parse_text(&format!("T-Cal dump (1 pts):\n{COMPACT_EMPTY}\n")),
+        Err(ThermalDumpError::UnexpectedHeader)
+    );
+    assert_eq!(
+        parse_text(&TWO_COMPACT.replace("Total: 2", "End of dump. Total points printed: 2")),
+        Err(ThermalDumpError::MalformedTerminator)
+    );
+    assert_eq!(
+        parse_text(&TWO.replace("End of dump. Total points printed: 2", "Total: 2")),
+        Err(ThermalDumpError::MalformedTerminator)
+    );
+    assert!(matches!(
+        parse_text(&TWO_COMPACT.replace(
+            "Idx  | Temp(C)  | Bias X   | Bias Y   | Bias Z",
+            "Index | Temp (C) | Bias X   | Bias Y   | Bias Z   |",
+        )),
+        Err(ThermalDumpError::MalformedRow { .. })
+    ));
+    assert!(matches!(
+        parse_text(&TWO.replace(
+            "Index | Temp (C) | Bias X   | Bias Y   | Bias Z   |",
+            "Idx  | Temp(C)  | Bias X   | Bias Y   | Bias Z",
+        )),
+        Err(ThermalDumpError::MalformedRow { .. })
+    ));
+}
+
+#[test]
+fn unrelated_pre_header_console_pipes_and_interleaved_logs_are_tolerated() {
+    let prefix = concat!(
+        "Repo: https://github.com/jitingcn/SlimeVR-Tracker-nRF | Branch: main\n",
+        " 2x: ZRO cal | 3x: clear pair\n",
+        "IMU: ICM-45686 | Mag: QMC6309 (ready)\n",
+        "T-Cal: on | apply=auto | auto=off\n",
+        "Total: ok\n",
+    );
+    let expected = parse_text(TWO).unwrap();
+    assert_eq!(
+        parse_text(&format!("{prefix}{TWO_COMPACT}")).unwrap(),
+        expected
+    );
+    assert_eq!(parse_text(&format!("{prefix}{TWO}")).unwrap(), expected);
+
+    let with_log = TWO_COMPACT.replace(
+        "69   |",
+        "[00:02:23.000,123] <inf> esb_event: status | ok\n69   |",
+    );
+    assert_eq!(parse_text(&with_log).unwrap(), expected);
+}
+
+#[test]
+fn real_compact_54_point_firmware_capture_parses_and_analyzes() {
+    let capture = concat!(
+        "[00:02:21.413,787] <inf> esb_event: esb_write rate: calls=22/s queued=22/s dup=0/s drop=0/s\n",
+        "tcal dump\n",
+        "T-Cal dump (54 pts):\n",
+        "Idx  | Temp(C)  | Bias X   | Bias Y   | Bias Z\n",
+        "5    | 12.87    | 0.36804  | -0.07084 | 0.03606 \n",
+        "6    | 13.48    | 0.36899  | -0.06861 | 0.03586 \n",
+        "7    | 13.98    | 0.36761  | -0.06672 | 0.03396 \n",
+        "8    | 14.45    | 0.37836  | -0.06625 | 0.03495 \n",
+        "9    | 14.95    | 0.37729  | -0.06572 | 0.03513 \n",
+        "10   | 15.49    | 0.39110  | -0.06797 | 0.03312 \n",
+        "11   | 15.97    | 0.39682  | -0.06562 | 0.03616 \n",
+        "12   | 16.49    | 0.39252  | -0.06445 | 0.03665 \n",
+        "13   | 16.86    | 0.38933  | -0.06251 | 0.03721 \n",
+        "14   | 17.40    | 0.39003  | -0.06289 | 0.03792 \n",
+        "15   | 17.94    | 0.39263  | -0.06261 | 0.03873 \n",
+        "16   | 18.44    | 0.39543  | -0.06219 | 0.03912 \n",
+        "17   | 18.99    | 0.40085  | -0.06177 | 0.03749 \n",
+        "18   | 19.39    | 0.39735  | -0.06233 | 0.03857 \n",
+        "19   | 19.93    | 0.39542  | -0.06167 | 0.03847 \n",
+        "20   | 20.37    | 0.36355  | -0.06069 | 0.03810 \n",
+        "21   | 20.88    | 0.36486  | -0.06022 | 0.03699 \n",
+        "22   | 21.41    | 0.36262  | -0.06081 | 0.03734 \n",
+        "23   | 21.97    | 0.35644  | -0.05951 | 0.03594 \n",
+        "24   | 22.45    | 0.35401  | -0.05753 | 0.03295 \n",
+        "25   | 22.89    | 0.34847  | -0.05910 | 0.03373 \n",
+        "26   | 23.44    | 0.33043  | -0.05709 | 0.03203 \n",
+        "27   | 23.96    | 0.31934  | -0.05848 | 0.03060 \n",
+        "28   | 24.43    | 0.31798  | -0.05188 | 0.03008 \n",
+        "29   | 24.99    | 0.31764  | -0.04991 | 0.02975 \n",
+        "30   | 25.41    | 0.31388  | -0.05064 | 0.02852 \n",
+        "31   | 25.90    | 0.31020  | -0.05153 | 0.02898 \n",
+        "32   | 26.39    | 0.31225  | -0.05390 | 0.02720 \n",
+        "33   | 26.79    | 0.29354  | -0.05267 | 0.02614 \n",
+        "34   | 27.43    | 0.25535  | -0.04650 | 0.02236 \n",
+        "35   | 27.97    | 0.25762  | -0.05005 | 0.02178 \n",
+        "36   | 28.35    | 0.25978  | -0.04756 | 0.02194 \n",
+        "37   | 28.99    | 0.24742  | -0.04078 | 0.02268 \n",
+        "38   | 29.38    | 0.25223  | -0.04183 | 0.02157 \n",
+        "39   | 29.92    | 0.24918  | -0.04273 | 0.02218 \n",
+        "40   | 30.47    | 0.22606  | -0.04398 | 0.02162 \n",
+        "41   | 30.99    | 0.21822  | -0.04391 | 0.02151 \n",
+        "42   | 31.36    | 0.21911  | -0.04361 | 0.02137 \n",
+        "43   | 31.83    | 0.21294  | -0.04317 | 0.02186 \n",
+        "44   | 32.35    | 0.21441  | -0.04508 | 0.02189 \n",
+        "45   | 32.95    | 0.21712  | -0.04059 | 0.02339 \n",
+        "46   | 33.49    | 0.19979  | -0.04073 | 0.02181 \n",
+        "47   | 33.97    | 0.19003  | -0.03985 | 0.02282 \n",
+        "48   | 34.38    | 0.18440  | -0.04206 | 0.02290 \n",
+        "49   | 34.88    | 0.18778  | -0.04351 | 0.02319 \n",
+        "50   | 35.44    | 0.18614  | -0.04373 | 0.01932 \n",
+        "51   | 36.00    | 0.18761  | -0.04504 | 0.02081 \n",
+        "52   | 36.43    | 0.17307  | -0.04460 | 0.02173 \n",
+        "53   | 36.80    | 0.16935  | -0.04483 | 0.02206 \n",
+        "54   | 37.46    | 0.16041  | -0.04155 | 0.02147 \n",
+        "55   | 37.85    | 0.16158  | -0.04234 | 0.02123 \n",
+        "56   | 38.40    | 0.16180  | -0.04273 | 0.02161 \n",
+        "57   | 38.99    | 0.14681  | -0.04048 | 0.01943 \n",
+        "58   | 39.41    | 0.11913  | -0.03514 | 0.00882 \n",
+        "Total: 54\n",
+        "[00:02:26.819,183] <inf> esb_event: esb_write rate: calls=5/s queued=5/s dup=0/s drop=0/s\n",
+    );
+    let dump = parse_text(capture).unwrap();
+    assert_eq!(dump.points.len(), 54);
+    assert_eq!(dump.points[0].slot_index, 5);
+    assert_eq!(dump.points[0].temperature_c, 12.87);
+    assert_eq!(dump.points[0].bias_dps, [0.36804, -0.07084, 0.03606]);
+    assert_eq!(dump.points[53].slot_index, 58);
+    assert_eq!(dump.points[53].temperature_c, 39.41);
+    assert_eq!(dump.points[53].bias_dps, [0.11913, -0.03514, 0.00882]);
+    let analysis = analyze(&dump);
+    assert_eq!(analysis.temperature_range_c, Some([12.87, 39.41]));
+    for axis in &analysis.axes {
+        assert_eq!(axis.raw.len(), 54);
+        assert_eq!(axis.linear.len(), 100);
+        assert_eq!(axis.mls.len(), 100);
+        assert!(axis.statistics.linear_slope.unwrap().is_finite());
+        assert!(
+            axis.statistics
+                .linear_residual_sum_squares
+                .unwrap()
+                .is_finite()
+        );
+        assert!(
+            axis.statistics
+                .mls_residual_sum_squares
+                .unwrap()
+                .is_finite()
+        );
     }
 }

@@ -153,7 +153,7 @@ Auto A/B 要求单连续分段、`N×dt ≥ 60s`。A 选取首个在前 60 秒�
 <a id="thermal-dump"></a>
 ## 温度 dump 分析
 
-输入是固件控制台的人类可读 dump，保留稀疏 slot、带符号温度与 bias °/s，但打印值已舍入；不是 raw binary snapshot 或无损校准备份。头、尾与行数严格匹配，精确空响应可无终止行；未知、错误或不完整响应不能变成成功空曲线。主机上限 512 点、slot 0–511、单行 4096 原始字节、响应 256 KiB。
+输入是固件控制台的人类可读 dump，同时兼容旧版完整格式（`Dumping <n> collected temperature calibration points:`、`Index | Temp (C) | ...`、`End of dump. Total points printed: <n>` 或 `No temperature calibration points have been collected.`）与追踪器固件 `58ada72c` 引入的精简格式（`T-Cal dump (<n> pts):`、`Idx | Temp(C) | ...`、`Total: <n>` 或 `No T-Cal points`）。解析保留稀疏 slot、带符号温度与 bias °/s，但打印值已舍入；不是 raw binary snapshot 或无损校准备份。同一份 dump 内的头、列头、尾与行数按对应格式严格匹配，不混用格式；dump 头部前含 `|` 的无关控制台输出（如启动横幅、`help`、`info`、`tcal status`）不中断采集，但缺少头部的槽位数据行、列头或终止行仍报错。精确空响应可无终止行；未知、错误或不完整响应不能变成成功空曲线。主机上限 512 点、slot 0–511、单行 4096 原始字节、响应 256 KiB。
 
 数学保留旧分析流程：全局线性拟合；最多十个近邻的加权 MLS，scale 2.5、cutoff 0.03、singular threshold `1e-10`；边界 4°C 窗口分别向两侧外推 6°C，不将负温度截到零。预计算内部 100 点、每侧 50 点；统计为残差平方和、有效相邻斜率范围与 bias 范围，不把平方和标成均方根。空或单点不拟合，重复温度使用定义的常数或加权均值，避免无效相邻除法。规范化文本若用于内部处理只保留导入数字与顺序，不恢复固件打印丢失精度。
 
